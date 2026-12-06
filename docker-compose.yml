@@ -1,0 +1,16 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: newchisan-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-newchisan}
+      POSTGRES_USER: ${DB_USER:-newchisan}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-newchisan_dev_pw}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
