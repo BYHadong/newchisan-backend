@@ -1,0 +1,73 @@
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.test import APITestCase
+
+from .models import User
+
+
+class AccountsAPITestCase(APITestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            email='admin@example.com',
+            nickname='어드민',
+            password='password123!',
+            role=User.Role.ADMIN,
+        )
+        self.general = User.objects.create_user(
+            email='general@example.com',
+            nickname='일반유저',
+            password='password123!',
+            role=User.Role.GENERAL,
+        )
+
+    def test_signup_login_me_refresh(self):
+        res = self.client.post(
+            reverse('auth-signup'),
+            {'email': 'new@example.com', 'nickname': '신규', 'password': 'password123!'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['role'], 'GENERAL')
+        self.assertIn('access', res.data)
+        self.assertIn('refresh', res.data)
+        self.assertIn('user', res.data)
+
+        login_res = self.client.post(
+            reverse('auth-login'),
+            {'email': 'new@example.com', 'password': 'password123!'},
+            format='json',
+        )
+        self.assertEqual(login_res.status_code, status.HTTP_200_OK)
+        access = login_res.data['access']
+        refresh = login_res.data['refresh']
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
+        me_res = self.client.get(reverse('auth-me'))
+        self.assertEqual(me_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(me_res.data['email'], 'new@example.com')
+
+        self.client.credentials()
+        ref_res = self.client.post(reverse('auth-refresh'), {'refresh': refresh}, format='json')
+        self.assertEqual(ref_res.status_code, status.HTTP_200_OK)
+        self.assertIn('access', ref_res.data)
+
+    def test_admin_users_and_role_update(self):
+        # GENERAL cannot access admin endpoints
+        self.client.force_authenticate(user=self.general)
+        res = self.client.get(reverse('admin-user-list'))
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # ADMIN can search and update role
+        self.client.force_authenticate(user=self.admin)
+        list_res = self.client.get(reverse('admin-user-list'), {'search': '일반'})
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_res.data), 1)
+
+        patch_res = self.client.patch(
+            reverse('admin-user-role', kwargs={'pk': self.general.id}),
+            {'role': 'MEMBERSHIP'},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.general.refresh_from_db()
+        self.assertEqual(self.general.role, 'MEMBERSHIP')

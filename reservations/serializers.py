@@ -1,0 +1,124 @@
+from django.utils import timezone
+from rest_framework import serializers
+
+from .models import GuestInviteLink, Reservation, ReservationParticipant
+
+WEEKDAYS_KO = ['월', '화', '수', '목', '금', '토', '일']
+
+
+class ReservationParticipantSerializer(serializers.ModelSerializer):
+    """Serializer for reservation participants (members and guests)."""
+
+    user_id = serializers.IntegerField(source='user.id', read_only=True, allow_null=True)
+    user_nickname = serializers.CharField(
+        source='user.nickname', read_only=True, allow_null=True
+    )
+    is_membership = serializers.SerializerMethodField()
+    invited_by_name = serializers.CharField(
+        source='invited_by.nickname', read_only=True, allow_null=True
+    )
+
+    class Meta:
+        model = ReservationParticipant
+        fields = (
+            'id',
+            'participant_type',
+            'user_id',
+            'user_nickname',
+            'guest_nickname',
+            'is_membership',
+            'is_host',
+            'invited_by_name',
+        )
+
+    def get_is_membership(self, obj) -> bool:
+        if obj.user_id and obj.user:
+            return obj.user.role in ('ADMIN', 'MEMBERSHIP')
+        return False
+
+
+class ReservationSerializer(serializers.ModelSerializer):
+    """Serializer for Reservation matching the shared REST API contract."""
+
+    host_id = serializers.IntegerField(source='host.id', read_only=True)
+    host_name = serializers.CharField(source='host.nickname', read_only=True)
+    date_label = serializers.SerializerMethodField()
+    full_date_time_label = serializers.SerializerMethodField()
+    status = serializers.SerializerMethodField()
+    reservation_status = serializers.CharField(source='status', read_only=True)
+    invite_token = serializers.SerializerMethodField()
+    participants = ReservationParticipantSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Reservation
+        fields = (
+            'id',
+            'title',
+            'description',
+            'notice',
+            'start_at',
+            'end_at',
+            'date_label',
+            'full_date_time_label',
+            'host_id',
+            'host_name',
+            'max_participants',
+            'status',
+            'reservation_status',
+            'image_asset',
+            'invite_token',
+            'participants',
+        )
+        read_only_fields = ('id', 'host_id', 'host_name')
+
+    def get_date_label(self, obj) -> str:
+        local_start = timezone.localtime(obj.start_at)
+        weekday = WEEKDAYS_KO[local_start.weekday()]
+        return f'{local_start.month}월 {local_start.day}일 ({weekday})  ·  {local_start:%H:%M}'
+
+    def get_full_date_time_label(self, obj) -> str:
+        local_start = timezone.localtime(obj.start_at)
+        local_end = timezone.localtime(obj.end_at)
+        weekday = WEEKDAYS_KO[local_start.weekday()]
+        return (
+            f'{local_start.year}년 {local_start.month}월 {local_start.day}일 ({weekday})'
+            f'  ·  {local_start:%H:%M}–{local_end:%H:%M}'
+        )
+
+    def get_status(self, obj) -> str:
+        if obj.status == Reservation.Status.CANCELLED:
+            return '취소됨'
+        if obj.participants.count() >= obj.max_participants:
+            return '모집 마감'
+        return '모집 중'
+
+    def get_invite_token(self, obj) -> str | None:
+        link = obj.invite_links.filter(is_active=True).order_by('-created_at').first()
+        return link.token if link else None
+
+
+class ReservationWriteSerializer(serializers.ModelSerializer):
+    """Serializer for creating/updating a Reservation."""
+
+    class Meta:
+        model = Reservation
+        fields = (
+            'title',
+            'description',
+            'notice',
+            'start_at',
+            'end_at',
+            'max_participants',
+            'image_asset',
+            'status',
+        )
+        extra_kwargs = {
+            'status': {'required': False},
+        }
+
+    def validate(self, attrs):
+        start_at = attrs.get('start_at', getattr(self.instance, 'start_at', None))
+        end_at = attrs.get('end_at', getattr(self.instance, 'end_at', None))
+        if start_at and end_at and end_at <= start_at:
+            raise serializers.ValidationError('종료 시간은 시작 시간보다 늦어야 합니다.')
+        return attrs
