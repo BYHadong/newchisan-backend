@@ -5,9 +5,12 @@ django-cors-headers==4.9.0
 djangorestframework==3.18.3
 djangorestframework-simplejwt==5.5.1
 drf-spectacular==0.30.0
+google-cloud-storage==3.18.2
+gunicorn==27.0.1
 inflection==0.6.1
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
+pillow==13.0.0
 psycopg==3.3.9
 psycopg-binary==3.3.9
 pyjwt==2.15.1
@@ -18,3 +21,4 @@ rpds-py==2026.9.1
 sqlparse==0.6.1
 tzdata==2026.6
 uritemplate==4.2.0
+whitenoise==6.12.0

@@ -1,0 +1,103 @@
+name: Deploy Backend to Cloud Run
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: newchisan_test
+          POSTGRES_USER: newchisan
+          POSTGRES_PASSWORD: newchisan_test_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Django checks and tests
+        env:
+          SECRET_KEY: ci-test-secret-key
+          DEBUG: 'True'
+          DB_NAME: newchisan_test
+          DB_USER: newchisan
+          DB_PASSWORD: newchisan_test_pw
+          DB_HOST: 127.0.0.1
+          DB_PORT: '5432'
+        run: |
+          python manage.py check
+          python manage.py test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Artifact Registry Docker
+        run: gcloud auth configure-docker asia-northeast3-docker.pkg.dev --quiet
+
+      - name: Build and push image
+        run: |
+          IMAGE="asia-northeast3-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/newchisan/backend:${{ github.sha }}"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: newchisan-backend
+          region: asia-northeast3
+          image: asia-northeast3-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/newchisan/backend:${{ github.sha }}
+          flags: >-
+            --allow-unauthenticated
+            --port=8080
+            --memory=512Mi
+            --min-instances=0
+            --max-instances=3
+          env_vars: |
+            DEBUG=False
+            ALLOWED_HOSTS=.run.app,localhost,127.0.0.1
+            CORS_ALLOW_CLOUD_RUN=true
+            DB_SSLMODE=require
+            SECRET_KEY=${{ secrets.DJANGO_SECRET_KEY }}
+            DB_HOST=${{ secrets.DB_HOST }}
+            DB_PORT=${{ secrets.DB_PORT }}
+            DB_NAME=${{ secrets.DB_NAME }}
+            DB_USER=${{ secrets.DB_USER }}
+            DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+            GCS_BUCKET_NAME=${{ secrets.GCS_BUCKET_NAME }}
+
+      - name: Smoke check health endpoint
+        run: curl -fsS "${{ steps.deploy.outputs.url }}/api/health/"

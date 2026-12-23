@@ -167,6 +167,9 @@ class ReservationLeaveView(APIView):
         participant.delete()
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)
 
+    def delete(self, request, pk):
+        return self.post(request, pk)
+
 
 class ReservationInviteCreateView(APIView):
     """Create (or return) a guest invite link for a reservation."""

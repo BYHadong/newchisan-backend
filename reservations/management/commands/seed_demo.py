@@ -50,7 +50,7 @@ class Command(BaseCommand):
                 'end_at': datetime(2026, 11, 14, 16, 0, tzinfo=KST),
                 'host': users['haneul@example.com'],
                 'max_participants': 8,
-                'image_asset': 'assets/images/book.png',
+                'image_asset': 'assets/images/event_book.png',
                 'token': 'invite-autumn-book-1114',
             },
             {
@@ -62,7 +62,7 @@ class Command(BaseCommand):
                 'end_at': datetime(2026, 11, 14, 21, 30, tzinfo=KST),
                 'host': users['seoyoon@example.com'],
                 'max_participants': 10,
-                'image_asset': 'assets/images/run.png',
+                'image_asset': 'assets/images/event_running.png',
                 'token': 'invite-evening-run-1114',
             },
             {
@@ -74,7 +74,7 @@ class Command(BaseCommand):
                 'end_at': datetime(2026, 11, 18, 22, 0, tzinfo=KST),
                 'host': users['jimin@example.com'],
                 'max_participants': 6,
-                'image_asset': 'assets/images/study.png',
+                'image_asset': 'assets/images/event_study.png',
                 'token': 'invite-wed-study-1118',
             },
             {
@@ -86,7 +86,7 @@ class Command(BaseCommand):
                 'end_at': datetime(2026, 11, 21, 17, 0, tzinfo=KST),
                 'host': users['eunbyeol@example.com'],
                 'max_participants': 8,
-                'image_asset': 'assets/images/coffee.png',
+                'image_asset': 'assets/images/event_coffee.png',
                 'token': 'invite-coffee-taste-1121',
             },
             {
@@ -98,7 +98,7 @@ class Command(BaseCommand):
                 'end_at': datetime(2026, 11, 24, 22, 30, tzinfo=KST),
                 'host': users['haneul@example.com'],
                 'max_participants': 10,
-                'image_asset': 'assets/images/movie.png',
+                'image_asset': 'assets/images/event_movie.png',
                 'token': 'invite-movie-talk-1124',
             },
             {
@@ -110,13 +110,13 @@ class Command(BaseCommand):
                 'end_at': datetime(2026, 11, 27, 21, 0, tzinfo=KST),
                 'host': users['seoyoon@example.com'],
                 'max_participants': 6,
-                'image_asset': 'assets/images/photo.png',
+                'image_asset': 'assets/images/event_photo.png',
                 'token': 'invite-photo-walk-1127',
             },
         ]
 
         for spec in reservations_spec:
-            reservation, _ = Reservation.objects.get_or_create(
+            reservation, created = Reservation.objects.get_or_create(
                 id=spec['id'],
                 defaults={
                     'title': spec['title'],
@@ -130,6 +130,10 @@ class Command(BaseCommand):
                     'image_asset': spec['image_asset'],
                 },
             )
+            if not created and reservation.image_asset != spec['image_asset']:
+                if not reservation.image_asset.startswith('http'):
+                    reservation.image_asset = spec['image_asset']
+                    reservation.save(update_fields=['image_asset'])
             ReservationParticipant.objects.get_or_create(
                 reservation=reservation,
                 user=spec['host'],
@@ -171,6 +175,13 @@ class Command(BaseCommand):
             name='캡슐 커피 리필 (디카페인)',
             defaults={
                 'requester_name': '하늘',
+                'meeting_tag': '가을 독서 모임 · 파티룸',
+                'giver': '하늘',
+                'given_date': '2026.11.14',
+                'receiver': '지호',
+                'received_date': '미수령',
+                'description': '모임에서 함께 마실 디카페인 캡슐 커피입니다.',
+                'photo_assets': ['assets/images/event_coffee.png'],
                 'created_by': users['haneul@example.com'],
                 'is_verified': False,
             },
@@ -178,16 +189,17 @@ class Command(BaseCommand):
 
         # 3 TempUseItems
         temp_uses = [
-            ('빔프로젝터', '지민', '11/14 14:00–16:00', False),
-            ('블루투스 스피커', '서윤', '11/14 19:00–21:30', False),
-            ('보드게임 세트', '지호', '11/18 19:30–22:00', True),
+            ('빔프로젝터', '지민', '11/14 14:00–16:00', False, '가을 독서 모임 발표용 빔프로젝터 사용'),
+            ('블루투스 스피커', '서윤', '11/14 19:00–21:30', False, '저녁 러닝 후 뒤풀이 음악 재생'),
+            ('보드게임 세트', '지호', '11/18 19:30–22:00', True, '수요일 모임 후 보드게임 사용'),
         ]
-        for title, user_name, time_label, is_completed in temp_uses:
+        for title, user_name, time_label, is_completed, detail_purpose in temp_uses:
             TempUseItem.objects.get_or_create(
                 title=title,
                 user_name=user_name,
                 defaults={
                     'time_label': time_label,
+                    'detail_purpose': detail_purpose,
                     'is_completed': is_completed,
                     'created_by': users['jimin@example.com'],
                 },
