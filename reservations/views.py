@@ -29,6 +29,15 @@ EXPIRY_OPTIONS = {
 DEFAULT_EXPIRES_IN = '7d'
 
 
+def cleanup_past_event_invite_links(now=None) -> int:
+    """Delete guest invite links whose reservation has already ended (`end_at <= now`)."""
+    cutoff = now or timezone.now()
+    deleted_count, _ = GuestInviteLink.objects.filter(reservation__end_at__lte=cutoff).delete()
+    if deleted_count:
+        logger.info('Cleaned up past-event guest invite links count=%s', deleted_count)
+    return deleted_count
+
+
 def _check_overlap(start_at, end_at, exclude_id=None):
     qs = Reservation.objects.select_for_update().filter(
         status=Reservation.Status.CONFIRMED,
@@ -55,6 +64,7 @@ class ReservationListCreateView(generics.ListCreateAPIView):
         return ReservationSerializer
 
     def get_queryset(self):
+        cleanup_past_event_invite_links()
         qs = (
             Reservation.objects.filter(status=Reservation.Status.CONFIRMED)
             .select_related('host')
@@ -201,7 +211,13 @@ class ReservationInviteCreateView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def post(self, request, pk):
+        cleanup_past_event_invite_links()
         reservation = get_object_or_404(Reservation, pk=pk)
+        if reservation.end_at <= timezone.now():
+            return Response(
+                {'detail': '이미 종료된 모임의 초대 링크는 생성할 수 없습니다.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         is_member_participant = reservation.participants.filter(
             user=request.user,
             participant_type=ReservationParticipant.ParticipantType.MEMBER,
@@ -238,6 +254,7 @@ class ReservationInviteCreateView(APIView):
                 'inviter_name': request.user.nickname,
                 'expires_at': link.expires_at,
                 'is_expired': False,
+                'can_register': True,
             },
             status=status.HTTP_201_CREATED,
         )
@@ -283,9 +300,9 @@ class InviteDetailView(APIView):
     permission_classes = (AllowAny,)
 
     def get(self, request, token):
+        cleanup_past_event_invite_links()
         link = _get_invite_link(token)
-        if _is_expired(link):
-            return _expired_response()
+        expired = _is_expired(link)
         reservation = link.reservation
         return Response(
             {
@@ -293,7 +310,8 @@ class InviteDetailView(APIView):
                 'inviter_name': link.created_by.nickname,
                 'is_active': link.is_active,
                 'expires_at': link.expires_at,
-                'is_expired': False,
+                'is_expired': expired,
+                'can_register': not expired,
                 'reservation': ReservationSerializer(reservation).data,
                 'participants': _participants_payload(reservation),
             },
@@ -307,6 +325,7 @@ class InviteJoinView(APIView):
     permission_classes = (AllowAny,)
 
     def post(self, request, token):
+        cleanup_past_event_invite_links()
         link = _get_invite_link(token)
         if _is_expired(link):
             return _expired_response()
@@ -369,14 +388,13 @@ class InviteJoinView(APIView):
 
 
 class InviteCancelView(APIView):
-    """Guest cancels own registration with nickname + PIN."""
+    """Guest cancels own registration with nickname + PIN (allowed until event ends)."""
 
     permission_classes = (AllowAny,)
 
     def post(self, request, token):
+        cleanup_past_event_invite_links()
         link = _get_invite_link(token)
-        if _is_expired(link):
-            return _expired_response()
         nickname = (
             request.data.get('nickname') or request.data.get('guest_nickname') or ''
         ).strip()

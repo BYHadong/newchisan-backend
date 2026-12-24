@@ -1,4 +1,5 @@
 from datetime import date
+import logging
 
 from django.utils import timezone
 from rest_framework import serializers
@@ -6,6 +7,8 @@ from rest_framework import serializers
 from accounts.models import User
 
 from .models import GoodsItem, TempUseItem
+
+logger = logging.getLogger('community')
 
 WEEKDAYS_KO = ['월', '화', '수', '목', '금', '토', '일']
 
@@ -124,8 +127,41 @@ class GoodsItemSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         users = validated_data.pop('_receiver_users', None)
         validated_data.pop('receiver', None)
+        old_ids = None
+        if users is not None:
+            old_ids = sorted(instance.receivers.values_list('id', flat=True))
+            if not old_ids and instance.receiver_user_id is not None:
+                old_ids = [instance.receiver_user_id]
         item = super().update(instance, validated_data)
         self._apply_receivers(item, users)
+        if users is not None:
+            new_ids = sorted(u.id for u in users)
+            if old_ids != new_ids and (
+                item.is_verified
+                or item.received_date != '미수령'
+                or item.verified_by_id is not None
+                or bool(item.verification_photo_asset)
+            ):
+                item.is_verified = False
+                item.verified_by = None
+                item.received_date = '미수령'
+                item.verification_photo_asset = None
+                item.save(
+                    update_fields=[
+                        'is_verified',
+                        'verified_by',
+                        'received_date',
+                        'verification_photo_asset',
+                    ]
+                )
+                actor_id = getattr(getattr(self.context.get('request'), 'user', None), 'id', None)
+                logger.info(
+                    'Goods receipt status reset to pending reason=receiver_list_changed id=%s actor_id=%s old_receivers=%s new_receivers=%s',
+                    item.id,
+                    actor_id,
+                    old_ids,
+                    new_ids,
+                )
         return item
 
 
@@ -150,6 +186,7 @@ class TempUseItemSerializer(serializers.ModelSerializer):
     full_date_label = serializers.SerializerMethodField()
     purpose = serializers.CharField(source='title', read_only=True)
     requester = serializers.CharField(source='user_name', read_only=True)
+    created_by_id = serializers.IntegerField(source='created_by.id', read_only=True, allow_null=True)
 
     class Meta:
         model = TempUseItem
@@ -167,10 +204,11 @@ class TempUseItemSerializer(serializers.ModelSerializer):
             'full_date_label',
             'purpose',
             'requester',
+            'created_by_id',
             'is_completed',
             'created_at',
         )
-        read_only_fields = ('id', 'is_completed', 'created_at')
+        read_only_fields = ('id', 'created_by_id', 'is_completed', 'created_at')
 
     def validate(self, attrs):
         start_time = attrs.get('start_time', getattr(self.instance, 'start_time', None))
@@ -186,7 +224,8 @@ class TempUseItemSerializer(serializers.ModelSerializer):
 
     def to_internal_value(self, data):
         mutable = dict(data)
-        if not mutable.get('title'):
+        self._explicit_title = bool((mutable.get('title') or '').strip())
+        if not self._explicit_title:
             detail = (
                 mutable.get('detail_purpose')
                 or mutable.get('description')
@@ -204,6 +243,13 @@ class TempUseItemSerializer(serializers.ModelSerializer):
             mutable['use_date'] = mutable['date']
         return super().to_internal_value(mutable)
 
+    def update(self, instance, validated_data):
+        if 'detail_purpose' in validated_data and not getattr(self, '_explicit_title', False):
+            detail = (validated_data.get('detail_purpose') or '').strip()
+            if detail:
+                validated_data['title'] = detail[:22] + ('...' if len(detail) > 22 else '')
+        return super().update(instance, validated_data)
+
     def _effective_date(self, obj) -> date:
         if obj.use_date:
             return obj.use_date
@@ -218,7 +264,7 @@ class TempUseItemSerializer(serializers.ModelSerializer):
         d = self._effective_date(obj)
         wd = WEEKDAYS_KO[d.weekday()]
         if obj.start_time and obj.end_time:
-            return f'{d.month}월 {d.day}일 ({wd}) · {obj.start_time:%H:%M}–{obj.end_time:%H:%M}'
+            return f'{d.month}월 {d.day}일 ({wd}) · {obj.start_time:%H:%M} ~ {obj.end_time:%H:%M}'
         if obj.time_label:
             return obj.time_label
         return f'{d.month}월 {d.day}일 ({wd}) · 하루'

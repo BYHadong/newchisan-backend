@@ -79,7 +79,8 @@ class CommunityAPITestCase(APITestCase):
             format='json',
         )
         self.assertEqual(t_res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(t_res.data['date_label'], '11월 20일 (금) · 14:00–16:00')
+        self.assertEqual(t_res.data['created_by_id'], self.other.id)
+        self.assertEqual(t_res.data['date_label'], '11월 20일 (금) · 14:00 ~ 16:00')
         temp_id = t_res.data['id']
 
         c_res = self.client.post(reverse('temp-use-complete', kwargs={'pk': temp_id}))
@@ -330,3 +331,123 @@ class CommunityAPITestCase(APITestCase):
             self.client.delete(reverse('goods-detail', kwargs={'pk': other_item.id})).status_code,
             status.HTTP_204_NO_CONTENT,
         )
+
+    def test_goods_receipt_auto_reset_on_receiver_change(self):
+        self.client.force_authenticate(user=self.user)
+        created = self.client.post(
+            reverse('goods-list-create'),
+            {'name': '응원봉', 'receiver_user_ids': [self.other.id]},
+            format='json',
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        gid = created.data['id']
+
+        self.client.force_authenticate(user=self.other)
+        verified = self.client.post(
+            reverse('goods-verify', kwargs={'pk': gid}),
+            {'verification_photo_asset': 'https://storage.googleapis.com/demo/proof.webp'},
+            format='json',
+        )
+        self.assertEqual(verified.status_code, status.HTTP_200_OK)
+        self.assertTrue(verified.data['is_verified'])
+
+        detail = reverse('goods-detail', kwargs={'pk': gid})
+        self.client.force_authenticate(user=self.user)
+        # Updating name only or keeping identical receivers preserves verified state
+        same = self.client.patch(
+            detail,
+            {'name': '응원봉 v2', 'receiver_user_ids': [self.other.id]},
+            format='json',
+        )
+        self.assertEqual(same.status_code, status.HTTP_200_OK)
+        self.assertTrue(same.data['is_verified'])
+
+        # Changing receiver list resets receipt status and logs audit event
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(LOG_DIR=tmp_dir):
+                changed = self.client.patch(
+                    detail,
+                    {'receiver_user_ids': [self.admin.id]},
+                    format='json',
+                )
+                self.assertEqual(changed.status_code, status.HTTP_200_OK)
+                self.assertFalse(changed.data['is_verified'])
+                self.assertFalse(changed.data['is_received'])
+                self.assertEqual(changed.data['received_date'], '미수령')
+                self.assertIsNone(changed.data['verification_photo_asset'])
+
+                item = GoodsItem.objects.get(pk=gid)
+                self.assertIsNone(item.verified_by_id)
+
+                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y-%m-%d')
+                info_log = (Path(tmp_dir) / f'{today_str}_info.log').read_text(encoding='utf-8')
+                self.assertIn(
+                    'Goods receipt status reset to pending reason=receiver_list_changed',
+                    info_log,
+                )
+
+    def test_temp_use_edit_delete_and_permissions(self):
+        self.client.force_authenticate(user=self.user)
+        created = self.client.post(
+            reverse('temp-use-list-create'),
+            {
+                'detail_purpose': '빔프로젝터 장비 테스트',
+                'use_date': '2026-11-20',
+                'start_time': '14:00',
+                'end_time': '16:00',
+            },
+            format='json',
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(created.data['created_by_id'], self.user.id)
+        tid = created.data['id']
+        detail = reverse('temp-use-detail', kwargs={'pk': tid})
+
+        # Non-author cannot edit or delete -> 403
+        self.client.force_authenticate(user=self.other)
+        denied = self.client.patch(detail, {'detail_purpose': '타인 수정'}, format='json')
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(denied.data['detail'], '등록자만 수정/삭제할 수 있습니다.')
+        self.assertEqual(self.client.delete(detail).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Author validation on invalid time range -> 400
+        self.client.force_authenticate(user=self.user)
+        bad_time = self.client.patch(
+            detail, {'start_time': '17:00', 'end_time': '15:00'}, format='json'
+        )
+        self.assertEqual(bad_time.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('종료 시각은 시작 시각보다 늦어야 합니다.', str(bad_time.data))
+
+        # Author updates detail_purpose (syncing title) and times
+        long_purpose = '촬영 조명 및 삼각대 장비 세팅 사전 리허설 테스트'
+        updated = self.client.patch(
+            detail,
+            {
+                'detail_purpose': long_purpose,
+                'start_time': '15:00',
+                'end_time': '17:30',
+            },
+            format='json',
+        )
+        self.assertEqual(updated.status_code, status.HTTP_200_OK)
+        self.assertEqual(updated.data['title'], long_purpose[:22] + '...')
+        self.assertEqual(updated.data['date_label'], '11월 20일 (금) · 15:00 ~ 17:30')
+
+        # Legacy row (created_by=None) allows matching user_name and ADMIN delete
+        legacy = TempUseItem.objects.create(
+            title='레거시',
+            user_name='지호',
+            use_date=date(2026, 11, 22),
+            start_time=time(10, 0),
+            end_time=time(12, 0),
+            created_by=None,
+        )
+        legacy_url = reverse('temp-use-detail', kwargs={'pk': legacy.id})
+        self.client.force_authenticate(user=self.other)
+        self.assertEqual(
+            self.client.patch(legacy_url, {'detail_purpose': '지호 수정'}, format='json').status_code,
+            status.HTTP_200_OK,
+        )
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.delete(legacy_url).status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(TempUseItem.objects.filter(pk=legacy.id).exists())

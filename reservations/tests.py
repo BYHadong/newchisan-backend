@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
+from io import StringIO
 from zoneinfo import ZoneInfo
 
+from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -33,8 +35,8 @@ class ReservationsAPITestCase(APITestCase):
             password='password123!',
             role=User.Role.GENERAL,
         )
-        self.base_start = datetime(2026, 12, 1, 14, 0, tzinfo=KST)
-        self.base_end = datetime(2026, 12, 1, 16, 0, tzinfo=KST)
+        self.base_start = datetime(2027, 12, 1, 14, 0, tzinfo=KST)
+        self.base_end = datetime(2027, 12, 1, 16, 0, tzinfo=KST)
         self.reservation = Reservation.objects.create(
             id='base-res-1201',
             title='기본 모임',
@@ -63,8 +65,8 @@ class ReservationsAPITestCase(APITestCase):
             reverse('reservation-list-create'),
             {
                 'title': '일반유저 예약',
-                'start_at': datetime(2026, 12, 2, 14, 0, tzinfo=KST).isoformat(),
-                'end_at': datetime(2026, 12, 2, 16, 0, tzinfo=KST).isoformat(),
+                'start_at': datetime(2027, 12, 2, 14, 0, tzinfo=KST).isoformat(),
+                'end_at': datetime(2027, 12, 2, 16, 0, tzinfo=KST).isoformat(),
             },
             format='json',
         )
@@ -91,8 +93,8 @@ class ReservationsAPITestCase(APITestCase):
             url,
             {
                 'title': '부분 겹침',
-                'start_at': datetime(2026, 12, 1, 15, 0, tzinfo=KST).isoformat(),
-                'end_at': datetime(2026, 12, 1, 17, 0, tzinfo=KST).isoformat(),
+                'start_at': datetime(2027, 12, 1, 15, 0, tzinfo=KST).isoformat(),
+                'end_at': datetime(2027, 12, 1, 17, 0, tzinfo=KST).isoformat(),
             },
             format='json',
         )
@@ -103,8 +105,8 @@ class ReservationsAPITestCase(APITestCase):
             url,
             {
                 'title': '포함 겹침',
-                'start_at': datetime(2026, 12, 1, 14, 30, tzinfo=KST).isoformat(),
-                'end_at': datetime(2026, 12, 1, 15, 30, tzinfo=KST).isoformat(),
+                'start_at': datetime(2027, 12, 1, 14, 30, tzinfo=KST).isoformat(),
+                'end_at': datetime(2027, 12, 1, 15, 30, tzinfo=KST).isoformat(),
             },
             format='json',
         )
@@ -115,8 +117,8 @@ class ReservationsAPITestCase(APITestCase):
             url,
             {
                 'title': '경계 비겹침',
-                'start_at': datetime(2026, 12, 1, 16, 0, tzinfo=KST).isoformat(),
-                'end_at': datetime(2026, 12, 1, 18, 0, tzinfo=KST).isoformat(),
+                'start_at': datetime(2027, 12, 1, 16, 0, tzinfo=KST).isoformat(),
+                'end_at': datetime(2027, 12, 1, 18, 0, tzinfo=KST).isoformat(),
             },
             format='json',
         )
@@ -126,8 +128,8 @@ class ReservationsAPITestCase(APITestCase):
         Reservation.objects.create(
             id='cancelled-1203',
             title='취소된 예약',
-            start_at=datetime(2026, 12, 3, 14, 0, tzinfo=KST),
-            end_at=datetime(2026, 12, 3, 16, 0, tzinfo=KST),
+            start_at=datetime(2027, 12, 3, 14, 0, tzinfo=KST),
+            end_at=datetime(2027, 12, 3, 16, 0, tzinfo=KST),
             host=self.member,
             status=Reservation.Status.CANCELLED,
         )
@@ -135,8 +137,8 @@ class ReservationsAPITestCase(APITestCase):
             url,
             {
                 'title': '취소 시간대 예약',
-                'start_at': datetime(2026, 12, 3, 14, 0, tzinfo=KST).isoformat(),
-                'end_at': datetime(2026, 12, 3, 16, 0, tzinfo=KST).isoformat(),
+                'start_at': datetime(2027, 12, 3, 14, 0, tzinfo=KST).isoformat(),
+                'end_at': datetime(2027, 12, 3, 16, 0, tzinfo=KST).isoformat(),
             },
             format='json',
         )
@@ -225,29 +227,156 @@ class ReservationsAPITestCase(APITestCase):
         self.assertFalse(ReservationParticipant.objects.filter(pk=pid).exists())
 
     def test_expired_invite_returns_410_and_invite_expiry_options(self):
+        kwargs = {'token': self.invite_link.token}
+        # Register a guest before link expires
+        joined = self.client.post(
+            reverse('invite-join', kwargs=kwargs),
+            {'nickname': '기존게스트', 'pin': '9876'},
+            format='json',
+        )
+        self.assertEqual(joined.status_code, status.HTTP_201_CREATED)
+
+        # Expire the link while reservation is still in the future
         self.invite_link.expires_at = timezone.now() - timedelta(minutes=1)
         self.invite_link.save()
-        kwargs = {'token': self.invite_link.token}
+
+        # Landing GET still returns 200 with is_expired=True, can_register=False, and participants
         res = self.client.get(reverse('invite-detail', kwargs=kwargs))
-        self.assertEqual(res.status_code, status.HTTP_410_GONE)
-        self.assertEqual(res.data['detail'], '만료된 초대 링크입니다.')
-        for name in ('invite-join', 'invite-cancel'):
-            r = self.client.post(
-                reverse(name, kwargs=kwargs), {'nickname': 'x', 'pin': '1234'}, format='json'
-            )
-            self.assertEqual(r.status_code, status.HTTP_410_GONE)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertTrue(res.data['is_expired'])
+        self.assertFalse(res.data['can_register'])
+        self.assertEqual([p['nickname'] for p in res.data['participants']], ['하늘', '기존게스트'])
+
+        # New guest join on expired link returns 410 GONE
+        r_join = self.client.post(
+            reverse('invite-join', kwargs=kwargs),
+            {'nickname': '신규게스트', 'pin': '1234'},
+            format='json',
+        )
+        self.assertEqual(r_join.status_code, status.HTTP_410_GONE)
+        self.assertEqual(r_join.data['detail'], '만료된 초대 링크입니다.')
+
+        # Existing guest can still cancel with valid nickname + PIN before event ends
+        r_wrong = self.client.post(
+            reverse('invite-cancel', kwargs=kwargs),
+            {'nickname': '기존게스트', 'pin': '0000'},
+            format='json',
+        )
+        self.assertEqual(r_wrong.status_code, status.HTTP_403_FORBIDDEN)
+        r_cancel = self.client.post(
+            reverse('invite-cancel', kwargs=kwargs),
+            {'nickname': '기존게스트', 'pin': '9876'},
+            format='json',
+        )
+        self.assertEqual(r_cancel.status_code, status.HTTP_200_OK)
+        self.assertEqual([p['nickname'] for p in r_cancel.data['participants']], ['하늘'])
 
         self.client.force_authenticate(user=self.member)
         inv_url = reverse('reservation-invite-create', kwargs={'pk': self.reservation.id})
         default = self.client.post(inv_url)
         self.assertEqual(default.status_code, status.HTTP_201_CREATED)
         self.assertFalse(default.data['is_expired'])
+        self.assertTrue(default.data['can_register'])
         five = self.client.post(inv_url, {'expires_in': '5m'}, format='json')
         self.assertEqual(five.status_code, status.HTTP_201_CREATED)
         delta = five.data['expires_at'] - timezone.now()
         self.assertTrue(timedelta(minutes=4) < delta <= timedelta(minutes=5))
         bad = self.client.post(inv_url, {'expires_in': '2d'}, format='json')
         self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_past_event_invite_deletion_and_cleanup_command(self):
+        past_res = Reservation.objects.create(
+            id='past-res-01',
+            title='종료된 모임',
+            start_at=timezone.now() - timedelta(hours=3),
+            end_at=timezone.now() - timedelta(hours=1),
+            host=self.member,
+            status=Reservation.Status.CONFIRMED,
+        )
+        self.client.force_authenticate(user=self.member)
+        create_past = self.client.post(
+            reverse('reservation-invite-create', kwargs={'pk': past_res.id})
+        )
+        self.assertEqual(create_past.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            create_past.data['detail'], '이미 종료된 모임의 초대 링크는 생성할 수 없습니다.'
+        )
+
+        GuestInviteLink.objects.create(
+            reservation=past_res,
+            created_by=self.member,
+            token='past-token-auto',
+        )
+        self.client.credentials()
+        detail_past = self.client.get(
+            reverse('invite-detail', kwargs={'token': 'past-token-auto'})
+        )
+        self.assertEqual(detail_past.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(GuestInviteLink.objects.filter(token='past-token-auto').exists())
+
+        GuestInviteLink.objects.create(
+            reservation=past_res,
+            created_by=self.member,
+            token='past-token-cmd',
+        )
+        out = StringIO()
+        call_command('cleanup_expired_invites', stdout=out)
+        self.assertFalse(GuestInviteLink.objects.filter(token='past-token-cmd').exists())
+        self.assertTrue(GuestInviteLink.objects.filter(token=self.invite_link.token).exists())
+
+    def test_reservation_time_range_and_duration_labels(self):
+        detail_res = self.client.get(
+            reverse('reservation-detail', kwargs={'pk': self.reservation.id})
+        )
+        self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_res.data['date_label'], '12월 1일 (수) · 14:00 ~ 16:00 (2시간)')
+        self.assertEqual(
+            detail_res.data['full_date_time_label'],
+            '2027년 12월 1일 (수) · 14:00 ~ 16:00 (2시간)',
+        )
+
+        overnight = Reservation.objects.create(
+            id='overnight-1231',
+            title='연말 카운트다운',
+            start_at=datetime(2027, 12, 31, 20, 0, tzinfo=KST),
+            end_at=datetime(2028, 1, 1, 0, 0, tzinfo=KST),
+            host=self.member,
+            status=Reservation.Status.CONFIRMED,
+        )
+        ov_res = self.client.get(reverse('reservation-detail', kwargs={'pk': overnight.id}))
+        self.assertEqual(
+            ov_res.data['date_label'], '12월 31일 (금) · 20:00 ~ 익일 00:00 (4시간)'
+        )
+        self.assertEqual(
+            ov_res.data['full_date_time_label'],
+            '2027년 12월 31일 (금) · 20:00 ~ 익일 00:00 (4시간)',
+        )
+
+        half_hour = Reservation.objects.create(
+            id='half-hour-1205',
+            title='짧은 티타임',
+            start_at=datetime(2027, 12, 5, 14, 0, tzinfo=KST),
+            end_at=datetime(2027, 12, 5, 16, 30, tzinfo=KST),
+            host=self.member,
+            status=Reservation.Status.CONFIRMED,
+        )
+        hh_res = self.client.get(reverse('reservation-detail', kwargs={'pk': half_hour.id}))
+        self.assertEqual(
+            hh_res.data['date_label'], '12월 5일 (일) · 14:00 ~ 16:30 (2시간 30분)'
+        )
+
+        multiday = Reservation.objects.create(
+            id='multiday-1210',
+            title='주말 합숙 해커톤',
+            start_at=datetime(2027, 12, 10, 14, 0, tzinfo=KST),
+            end_at=datetime(2027, 12, 12, 16, 0, tzinfo=KST),
+            host=self.member,
+            status=Reservation.Status.CONFIRMED,
+        )
+        md_res = self.client.get(reverse('reservation-detail', kwargs={'pk': multiday.id}))
+        self.assertEqual(
+            md_res.data['date_label'], '12월 10일 (금) · 14:00 ~ 12월 12일 16:00 (50시간)'
+        )
 
     def test_join_cancel_rejoin_and_nicknames(self):
         self.client.force_authenticate(user=self.general)

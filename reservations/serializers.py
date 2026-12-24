@@ -6,6 +6,32 @@ from .models import GuestInviteLink, Reservation, ReservationParticipant
 WEEKDAYS_KO = ['월', '화', '수', '목', '금', '토', '일']
 
 
+def _format_duration_ko(start_at, end_at) -> str:
+    total_minutes = max(0, int((end_at - start_at).total_seconds() // 60))
+    hours, minutes = divmod(total_minutes, 60)
+    if hours and minutes:
+        return f'{hours}시간 {minutes}분'
+    if hours:
+        return f'{hours}시간'
+    if minutes:
+        return f'{minutes}분'
+    return '0분'
+
+
+def _format_time_range_with_duration(local_start, local_end) -> str:
+    duration = _format_duration_ko(local_start, local_end)
+    start_hm = f'{local_start:%H:%M}'
+    end_hm = f'{local_end:%H:%M}'
+    day_diff = (local_end.date() - local_start.date()).days
+    if day_diff <= 0:
+        range_str = f'{start_hm} ~ {end_hm}'
+    elif day_diff == 1:
+        range_str = f'{start_hm} ~ 익일 {end_hm}'
+    else:
+        range_str = f'{start_hm} ~ {local_end.month}월 {local_end.day}일 {end_hm}'
+    return f'{range_str} ({duration})'
+
+
 class ReservationParticipantSerializer(serializers.ModelSerializer):
     """Serializer for reservation participants (members and guests)."""
 
@@ -89,16 +115,19 @@ class ReservationSerializer(serializers.ModelSerializer):
 
     def get_date_label(self, obj) -> str:
         local_start = timezone.localtime(obj.start_at)
+        local_end = timezone.localtime(obj.end_at)
         weekday = WEEKDAYS_KO[local_start.weekday()]
-        return f'{local_start.month}월 {local_start.day}일 ({weekday})  ·  {local_start:%H:%M}'
+        time_part = _format_time_range_with_duration(local_start, local_end)
+        return f'{local_start.month}월 {local_start.day}일 ({weekday}) · {time_part}'
 
     def get_full_date_time_label(self, obj) -> str:
         local_start = timezone.localtime(obj.start_at)
         local_end = timezone.localtime(obj.end_at)
         weekday = WEEKDAYS_KO[local_start.weekday()]
+        time_part = _format_time_range_with_duration(local_start, local_end)
         return (
             f'{local_start.year}년 {local_start.month}월 {local_start.day}일 ({weekday})'
-            f'  ·  {local_start:%H:%M}–{local_end:%H:%M}'
+            f' · {time_part}'
         )
 
     def get_status(self, obj) -> str:

@@ -173,6 +173,58 @@ class TempUseListCreateView(generics.ListCreateAPIView):
         )
 
 
+class TempUseDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Retrieve a temporary use item; only the author or ADMIN may edit/delete."""
+
+    queryset = TempUseItem.objects.all()
+    serializer_class = TempUseItemSerializer
+    http_method_names = ['get', 'patch', 'delete', 'head', 'options']
+
+    def get_permissions(self):
+        if self.request.method in ('PATCH', 'DELETE'):
+            return [IsAuthenticated()]
+        return [AllowAny()]
+
+    def _check_author(self, item):
+        user = self.request.user
+        is_allowed = (
+            user.role == User.Role.ADMIN
+            or item.created_by_id == user.id
+            or (
+                item.created_by_id is None
+                and bool(item.user_name)
+                and item.user_name == user.nickname
+            )
+        )
+        if is_allowed:
+            return None
+        logger.warning('Unauthorized temp use edit temp_use_id=%s user_id=%s', item.id, user.id)
+        return Response(
+            {'detail': '등록자만 수정/삭제할 수 있습니다.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    def update(self, request, *args, **kwargs):
+        item = self.get_object()
+        denied = self._check_author(item)
+        if denied is not None:
+            return denied
+        kwargs['partial'] = True
+        response = super().update(request, *args, **kwargs)
+        logger.info('Temp use item updated id=%s user_id=%s', item.id, request.user.id)
+        return response
+
+    def destroy(self, request, *args, **kwargs):
+        item = self.get_object()
+        denied = self._check_author(item)
+        if denied is not None:
+            return denied
+        item_id = item.id
+        item.delete()
+        logger.info('Temp use item deleted id=%s user_id=%s', item_id, request.user.id)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class TempUseCompleteView(APIView):
     """Mark a temporary use item as completed."""
 
