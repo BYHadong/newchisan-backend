@@ -183,3 +183,32 @@ class ReservationsAPITestCase(APITestCase):
         self.assertEqual(join_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(join_res.data['inviter_name'], '하늘')
         self.assertEqual(len(join_res.data['reservation']['participants']), 2)
+
+    def test_host_membership_can_update_and_delete_own_reservation(self):
+        detail_url = reverse('reservation-detail', kwargs={'pk': self.reservation.id})
+
+        # Host (MEMBERSHIP) can PATCH own reservation
+        self.client.force_authenticate(user=self.member)
+        patch_res = self.client.patch(detail_url, {'title': '수정된 모임'}, format='json')
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['title'], '수정된 모임')
+
+        # Another MEMBERSHIP user cannot PATCH or DELETE someone else's reservation
+        other_member = User.objects.create_user(
+            email='other_member@example.com',
+            nickname='다른멤버',
+            password='password123!',
+            role=User.Role.MEMBERSHIP,
+        )
+        self.client.force_authenticate(user=other_member)
+        self.assertEqual(
+            self.client.patch(detail_url, {'title': '남의 모임 수정'}, format='json').status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(self.client.delete(detail_url).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Host (MEMBERSHIP) can DELETE own reservation
+        self.client.force_authenticate(user=self.member)
+        del_res = self.client.delete(detail_url)
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Reservation.objects.filter(pk=self.reservation.id).exists())

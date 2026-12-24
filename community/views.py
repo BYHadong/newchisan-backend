@@ -27,7 +27,7 @@ class GoodsListCreateView(generics.ListCreateAPIView):
         requester_name = serializer.validated_data.get('requester_name') or nickname
         giver = serializer.validated_data.get('giver') or nickname
         given_date = serializer.validated_data.get('given_date') or timezone.localtime().strftime('%Y.%m.%d')
-        photo_assets = serializer.validated_data.get('photo_assets') or ['assets/images/event_book.png']
+        photo_assets = serializer.validated_data.get('photo_assets') or []
 
         raw_receiver = (serializer.validated_data.get('receiver') or '').strip().lstrip('@').strip()
         receiver_user_id = serializer.validated_data.get('receiver_user_id')
