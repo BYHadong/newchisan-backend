@@ -33,18 +33,11 @@ class GoodsListCreateView(generics.ListCreateAPIView):
         giver = serializer.validated_data.get('giver') or nickname
         given_date = serializer.validated_data.get('given_date') or timezone.localtime().strftime('%Y.%m.%d')
         photo_assets = serializer.validated_data.get('photo_assets') or []
-        receiver_user = serializer.validated_data.get('receiver_user')
-        final_receiver = serializer.validated_data.get('receiver') or (
-            receiver_user.nickname if receiver_user else ''
-        )
-
         item = serializer.save(
             created_by=self.request.user,
             requester_name=requester_name,
             giver=giver,
             given_date=given_date,
-            receiver=final_receiver,
-            receiver_user=receiver_user,
             photo_assets=photo_assets,
         )
         logger.info(
@@ -53,6 +46,48 @@ class GoodsListCreateView(generics.ListCreateAPIView):
             self.request.user.id,
             item.receiver_user_id,
         )
+
+
+class GoodsDetailView(generics.RetrieveUpdateDestroyAPIView):
+    """Retrieve goods; only the author or ADMIN may edit/delete."""
+
+    queryset = GoodsItem.objects.all()
+    serializer_class = GoodsItemSerializer
+    http_method_names = ['get', 'patch', 'delete', 'head', 'options']
+
+    def get_permissions(self):
+        if self.request.method in ('PATCH', 'DELETE'):
+            return [IsAuthenticated()]
+        return [AllowAny()]
+
+    def _check_author(self, item):
+        user = self.request.user
+        if user.role == User.Role.ADMIN or item.created_by_id == user.id:
+            return None
+        logger.warning('Unauthorized goods edit goods_id=%s user_id=%s', item.id, user.id)
+        return Response(
+            {'detail': '등록자만 수정/삭제할 수 있습니다.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    def update(self, request, *args, **kwargs):
+        denied = self._check_author(self.get_object())
+        if denied is not None:
+            return denied
+        kwargs['partial'] = True
+        response = super().update(request, *args, **kwargs)
+        logger.info('Goods item updated id=%s user_id=%s', kwargs.get('pk'), request.user.id)
+        return response
+
+    def destroy(self, request, *args, **kwargs):
+        item = self.get_object()
+        denied = self._check_author(item)
+        if denied is not None:
+            return denied
+        item_id = item.id
+        item.delete()
+        logger.info('Goods item deleted id=%s user_id=%s', item_id, request.user.id)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class GoodsVerifyView(APIView):
@@ -64,8 +99,10 @@ class GoodsVerifyView(APIView):
         item = get_object_or_404(GoodsItem, pk=pk)
         user = request.user
         is_admin = user.role == User.Role.ADMIN
-        if item.receiver_user_id is not None:
-            is_receiver = item.receiver_user_id == user.id
+        if item.receivers.exists() or item.receiver_user_id is not None:
+            is_receiver = (
+                item.receivers.filter(id=user.id).exists() or item.receiver_user_id == user.id
+            )
         else:
             is_receiver = bool(item.receiver) and item.receiver == user.nickname
 

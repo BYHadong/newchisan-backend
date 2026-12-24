@@ -10,13 +10,18 @@ class GoodsItem(models.Model):
     meeting_tag = models.CharField(max_length=120, blank=True, default='파티룸 · 굿즈대장')
     giver = models.CharField(max_length=50, blank=True, default='')
     given_date = models.CharField(max_length=30, blank=True, default='')
-    receiver = models.CharField(max_length=50, blank=True, default='')
+    receiver = models.CharField(max_length=300, blank=True, default='')
     receiver_user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
         related_name='received_goods_items',
+    )
+    receivers = models.ManyToManyField(
+        settings.AUTH_USER_MODEL,
+        blank=True,
+        related_name='goods_to_receive',
     )
     received_date = models.CharField(max_length=30, blank=True, default='미수령')
     description = models.TextField(blank=True, default='')

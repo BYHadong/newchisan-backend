@@ -47,13 +47,14 @@ class CommunityAPITestCase(APITestCase):
 
         g_res = self.client.post(
             reverse('goods-list-create'),
-            {'name': '물티슈', 'receiver': '@하늘'},
+            {'name': '물티슈', 'receiver_user_ids': [self.other.id]},
             format='json',
         )
         self.assertEqual(g_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(g_res.data['created_by_id'], self.user.id)
-        self.assertEqual(g_res.data['receiver_user_id'], self.user.id)
+        self.assertEqual(g_res.data['receiver_user_id'], self.other.id)
         goods_id = g_res.data['id']
+        self.client.force_authenticate(user=self.other)
 
         v_res = self.client.patch(
             reverse('goods-verify', kwargs={'pk': goods_id}),
@@ -267,9 +268,65 @@ class CommunityAPITestCase(APITestCase):
         self.client.force_authenticate(user=self.user)
         res = self.client.post(
             reverse('goods-list-create'),
-            {'name': '포토카드', 'receiver': '@하늘'},
+            {'name': '포토카드', 'receiver': '@지호'},
             format='json',
         )
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(res.data['receiver'], '하늘')
-        self.assertEqual(res.data['receiver_user_id'], self.user.id)
+        self.assertEqual(res.data['receiver'], '지호')
+        self.assertEqual(res.data['receiver_user_id'], self.other.id)
+
+    def test_goods_multiple_receivers_self_tag_and_author_edit_delete(self):
+        self.client.force_authenticate(user=self.user)
+        url = reverse('goods-list-create')
+
+        selfie = self.client.post(
+            url, {'name': '굿즈', 'receiver_user_ids': [self.user.id]}, format='json'
+        )
+        self.assertEqual(selfie.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('자기 자신은 수령자로 지정할 수 없습니다.', str(selfie.data))
+        mixed = self.client.post(
+            url, {'name': '굿즈', 'receiver_user_ids': [self.other.id, self.user.id]}, format='json'
+        )
+        self.assertEqual(mixed.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res = self.client.post(
+            url, {'name': '굿즈', 'receiver_user_ids': [self.other.id, self.admin.id]}, format='json'
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['receiver_user_ids'], [self.other.id, self.admin.id])
+        self.assertEqual([r['nickname'] for r in res.data['receivers']], ['지호', '지민'])
+        self.assertEqual(res.data['receiver'], '지호, 지민')
+        gid = res.data['id']
+
+        # Any tagged receiver can verify
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(
+            self.client.post(reverse('goods-verify', kwargs={'pk': gid})).status_code,
+            status.HTTP_200_OK,
+        )
+
+        detail = reverse('goods-detail', kwargs={'pk': gid})
+        # Non-author non-admin cannot edit/delete
+        self.client.force_authenticate(user=self.other)
+        denied = self.client.patch(detail, {'name': '해킹'}, format='json')
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.delete(detail).status_code, status.HTTP_403_FORBIDDEN)
+
+        # Author edits name and receivers
+        self.client.force_authenticate(user=self.user)
+        edited = self.client.patch(
+            detail, {'name': '새이름', 'receiver_user_ids': [self.other.id]}, format='json'
+        )
+        self.assertEqual(edited.status_code, status.HTTP_200_OK)
+        self.assertEqual(edited.data['name'], '새이름')
+        self.assertEqual(edited.data['receiver_user_ids'], [self.other.id])
+        self.assertEqual(self.client.delete(detail).status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(GoodsItem.objects.filter(pk=gid).exists())
+
+        # ADMIN can delete someone else's item
+        other_item = GoodsItem.objects.create(name='x', created_by=self.other)
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(
+            self.client.delete(reverse('goods-detail', kwargs={'pk': other_item.id})).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )

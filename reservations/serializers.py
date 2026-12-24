@@ -17,6 +17,8 @@ class ReservationParticipantSerializer(serializers.ModelSerializer):
     invited_by_name = serializers.CharField(
         source='invited_by.nickname', read_only=True, allow_null=True
     )
+    nickname = serializers.SerializerMethodField()
+    is_guest = serializers.SerializerMethodField()
 
     class Meta:
         model = ReservationParticipant
@@ -26,10 +28,18 @@ class ReservationParticipantSerializer(serializers.ModelSerializer):
             'user_id',
             'user_nickname',
             'guest_nickname',
+            'nickname',
+            'is_guest',
             'is_membership',
             'is_host',
             'invited_by_name',
         )
+
+    def get_nickname(self, obj) -> str:
+        return obj.display_nickname or '(이름 없음)'
+
+    def get_is_guest(self, obj) -> bool:
+        return obj.participant_type == ReservationParticipant.ParticipantType.GUEST
 
     def get_is_membership(self, obj) -> bool:
         if obj.user_id and obj.user:
@@ -41,7 +51,7 @@ class ReservationSerializer(serializers.ModelSerializer):
     """Serializer for Reservation matching the shared REST API contract."""
 
     host_id = serializers.IntegerField(source='host.id', read_only=True)
-    host_name = serializers.CharField(source='host.nickname', read_only=True)
+    host_name = serializers.SerializerMethodField()
     date_label = serializers.SerializerMethodField()
     full_date_time_label = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
@@ -70,6 +80,12 @@ class ReservationSerializer(serializers.ModelSerializer):
             'participants',
         )
         read_only_fields = ('id', 'host_id', 'host_name')
+
+    def get_host_name(self, obj) -> str:
+        if obj.host_id and obj.host and obj.host.nickname:
+            return obj.host.nickname
+        host_p = next((p for p in obj.participants.all() if p.is_host), None)
+        return (host_p.display_nickname if host_p else '') or '(이름 없음)'
 
     def get_date_label(self, obj) -> str:
         local_start = timezone.localtime(obj.start_at)

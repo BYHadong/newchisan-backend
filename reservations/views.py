@@ -1,6 +1,8 @@
-import logging
+﻿import logging
+from datetime import timedelta
 
-from django.db import transaction
+from django.contrib.auth.hashers import check_password, make_password
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
@@ -16,6 +18,15 @@ from .permissions import IsHostOrAdmin
 from .serializers import ReservationSerializer, ReservationWriteSerializer
 
 logger = logging.getLogger('reservations')
+
+EXPIRY_OPTIONS = {
+    '5m': timedelta(minutes=5),
+    '30m': timedelta(minutes=30),
+    '1h': timedelta(hours=1),
+    '7d': timedelta(days=7),
+    '30d': timedelta(days=30),
+}
+DEFAULT_EXPIRES_IN = '7d'
 
 
 def _check_overlap(start_at, end_at, exclude_id=None):
@@ -134,7 +145,7 @@ class ReservationJoinView(APIView):
         if reservation.participants.filter(user=request.user).exists():
             return Response(
                 {'detail': '이미 참가 중인 예약입니다.'},
-                status=status.HTTP_400_BAD_REQUEST,
+                status=status.HTTP_409_CONFLICT,
             )
         if reservation.participants.count() >= reservation.max_participants:
             return Response(
@@ -142,12 +153,19 @@ class ReservationJoinView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        ReservationParticipant.objects.create(
-            reservation=reservation,
-            participant_type=ReservationParticipant.ParticipantType.MEMBER,
-            user=request.user,
-            is_host=False,
-        )
+        try:
+            with transaction.atomic():
+                ReservationParticipant.objects.create(
+                    reservation=reservation,
+                    participant_type=ReservationParticipant.ParticipantType.MEMBER,
+                    user=request.user,
+                    is_host=False,
+                )
+        except IntegrityError:
+            return Response(
+                {'detail': '이미 참가 중인 예약입니다.'},
+                status=status.HTTP_409_CONFLICT,
+            )
         logger.info('User joined reservation id=%s user_id=%s', reservation.id, request.user.id)
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)
 
@@ -194,98 +212,229 @@ class ReservationInviteCreateView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        expires_in = str(request.data.get('expires_in') or DEFAULT_EXPIRES_IN)
+        delta = EXPIRY_OPTIONS.get(expires_in)
+        if delta is None:
+            return Response(
+                {'detail': '만료 기간은 5m, 30m, 1h, 7d, 30d 중에서 선택해주세요.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         link = GuestInviteLink.objects.create(
             reservation=reservation,
             created_by=request.user,
+            expires_at=timezone.now() + delta,
+        )
+        logger.info(
+            'Guest invite created reservation_id=%s user_id=%s expires_in=%s',
+            reservation.id,
+            request.user.id,
+            expires_in,
         )
         return Response(
             {
                 'token': link.token,
                 'invite_path': f'/invite/{link.token}',
                 'inviter_name': request.user.nickname,
+                'expires_at': link.expires_at,
+                'is_expired': False,
             },
             status=status.HTTP_201_CREATED,
         )
 
 
-def _get_active_invite_link(token):
-    link = get_object_or_404(
+EXPIRED_DETAIL = '만료된 초대 링크입니다.'
+INVALID_CREDENTIALS_DETAIL = '닉네임 또는 PIN이 올바르지 않습니다.'
+
+
+def _is_expired(link) -> bool:
+    return bool(link.expires_at and link.expires_at <= timezone.now())
+
+
+def _get_invite_link(token):
+    return get_object_or_404(
         GuestInviteLink.objects.select_related('reservation', 'created_by'),
         token=token,
         is_active=True,
     )
-    if link.expires_at and link.expires_at <= timezone.now():
-        return None
-    return link
+
+
+def _participants_payload(reservation):
+    participants = reservation.participants.select_related('user').order_by('id')
+    return [
+        {
+            'id': p.id,
+            'nickname': p.display_nickname or '(이름 없음)',
+            'participant_type': p.participant_type,
+            'is_host': p.is_host,
+            'is_guest': p.participant_type == ReservationParticipant.ParticipantType.GUEST,
+        }
+        for p in participants
+    ]
+
+
+def _expired_response():
+    return Response({'detail': EXPIRED_DETAIL}, status=status.HTTP_410_GONE)
 
 
 class InviteDetailView(APIView):
-    """Publicly inspect an invite link and its reservation."""
+    """Publicly inspect an invite link, its reservation and participants."""
 
     permission_classes = (AllowAny,)
 
     def get(self, request, token):
-        link = _get_active_invite_link(token)
-        if not link:
-            return Response(
-                {'detail': '만료되었거나 유효하지 않은 초대 링크입니다.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+        link = _get_invite_link(token)
+        if _is_expired(link):
+            return _expired_response()
+        reservation = link.reservation
         return Response(
             {
                 'token': link.token,
                 'inviter_name': link.created_by.nickname,
                 'is_active': link.is_active,
-                'reservation': ReservationSerializer(link.reservation).data,
+                'expires_at': link.expires_at,
+                'is_expired': False,
+                'reservation': ReservationSerializer(reservation).data,
+                'participants': _participants_payload(reservation),
             },
             status=status.HTTP_200_OK,
         )
 
 
 class InviteJoinView(APIView):
-    """Publicly join a reservation as a GUEST using an invite token."""
+    """Publicly join a reservation as a GUEST using an invite token + 4-digit PIN."""
 
     permission_classes = (AllowAny,)
 
     def post(self, request, token):
-        link = _get_active_invite_link(token)
-        if not link:
-            return Response(
-                {'detail': '만료되었거나 유효하지 않은 초대 링크입니다.'},
-                status=status.HTTP_404_NOT_FOUND,
-            )
+        link = _get_invite_link(token)
+        if _is_expired(link):
+            return _expired_response()
         nickname = (
             request.data.get('nickname') or request.data.get('guest_nickname') or ''
         ).strip()
+        pin = str(request.data.get('pin') or '').strip()
         if not nickname:
             return Response(
                 {'detail': '닉네임을 입력해주세요.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-
-        reservation = link.reservation
-        if reservation.status != Reservation.Status.CONFIRMED:
+        if not (len(pin) == 4 and pin.isdigit() and pin.isascii()):
             return Response(
-                {'detail': '취소된 예약에는 참가할 수 없습니다.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        if reservation.participants.count() >= reservation.max_participants:
-            return Response(
-                {'detail': '모집 인원이 마감되었습니다.'},
+                {'detail': 'PIN은 숫자 4자리로 입력해주세요.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        ReservationParticipant.objects.create(
-            reservation=reservation,
-            participant_type=ReservationParticipant.ParticipantType.GUEST,
-            guest_nickname=nickname,
-            invited_by=link.created_by,
+        with transaction.atomic():
+            reservation = Reservation.objects.select_for_update().get(pk=link.reservation_id)
+            if reservation.status != Reservation.Status.CONFIRMED:
+                return Response(
+                    {'detail': '취소된 예약에는 참가할 수 없습니다.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if reservation.participants.count() >= reservation.max_participants:
+                return Response(
+                    {'detail': '모집 인원이 마감되었습니다.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            taken = any(
+                (p.display_nickname or '').lower() == nickname.lower()
+                for p in reservation.participants.select_related('user')
+            )
+            if taken:
+                return Response(
+                    {'detail': '이미 사용 중인 닉네임입니다.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            participant = ReservationParticipant.objects.create(
+                reservation=reservation,
+                participant_type=ReservationParticipant.ParticipantType.GUEST,
+                guest_nickname=nickname,
+                guest_pin_hash=make_password(pin),
+                invited_by=link.created_by,
+            )
+        logger.info(
+            'Guest registered reservation_id=%s participant_id=%s', reservation.id, participant.id
         )
         return Response(
             {
                 'detail': '게스트 참가 신청이 완료되었습니다.',
                 'inviter_name': link.created_by.nickname,
+                'participant_id': participant.id,
                 'reservation': ReservationSerializer(reservation).data,
+                'participants': _participants_payload(reservation),
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+class InviteCancelView(APIView):
+    """Guest cancels own registration with nickname + PIN."""
+
+    permission_classes = (AllowAny,)
+
+    def post(self, request, token):
+        link = _get_invite_link(token)
+        if _is_expired(link):
+            return _expired_response()
+        nickname = (
+            request.data.get('nickname') or request.data.get('guest_nickname') or ''
+        ).strip()
+        pin = str(request.data.get('pin') or '').strip()
+        reservation = link.reservation
+        participant = reservation.participants.filter(
+            participant_type=ReservationParticipant.ParticipantType.GUEST,
+            guest_nickname=nickname,
+        ).first()
+        if (
+            not nickname
+            or not pin
+            or participant is None
+            or not participant.guest_pin_hash
+            or not check_password(pin, participant.guest_pin_hash)
+        ):
+            logger.warning('Guest cancel rejected reservation_id=%s', reservation.id)
+            return Response(
+                {'detail': INVALID_CREDENTIALS_DETAIL},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        participant.delete()
+        logger.info('Guest cancelled reservation_id=%s', reservation.id)
+        return Response(
+            {
+                'detail': '등록이 취소되었습니다.',
+                'participants': _participants_payload(reservation),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ReservationParticipantDeleteView(APIView):
+    """Host, ADMIN or the invite creator removes a guest participant."""
+
+    permission_classes = (IsAuthenticated,)
+
+    def delete(self, request, pk, participant_id):
+        reservation = get_object_or_404(Reservation, pk=pk)
+        participant = get_object_or_404(
+            ReservationParticipant, pk=participant_id, reservation=reservation
+        )
+        user = request.user
+        allowed = (
+            user.role == 'ADMIN'
+            or reservation.host_id == user.id
+            or participant.invited_by_id == user.id
+        )
+        if not allowed or participant.is_host:
+            return Response(
+                {'detail': '참가자를 삭제할 권한이 없습니다.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        participant.delete()
+        logger.info(
+            'Participant removed reservation_id=%s participant_id=%s by=%s',
+            reservation.id,
+            participant_id,
+            user.id,
+        )
+        return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)

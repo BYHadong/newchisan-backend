@@ -2,6 +2,7 @@ from django.urls import path
 
 from .upload_views import ImageUploadView
 from .views import (
+    GoodsDetailView,
     GoodsListCreateView,
     GoodsVerifyView,
     TempUseCompleteView,
@@ -10,6 +11,7 @@ from .views import (
 
 urlpatterns = [
     path('goods/', GoodsListCreateView.as_view(), name='goods-list-create'),
+    path('goods/<int:pk>/', GoodsDetailView.as_view(), name='goods-detail'),
     path('goods/<int:pk>/verify/', GoodsVerifyView.as_view(), name='goods-verify'),
     path('temp-uses/', TempUseListCreateView.as_view(), name='temp-use-list-create'),
     path('temp-uses/<int:pk>/complete/', TempUseCompleteView.as_view(), name='temp-use-complete'),

@@ -82,6 +82,7 @@ class ReservationParticipant(models.Model):
         related_name='reservation_participations',
     )
     guest_nickname = models.CharField(max_length=50, blank=True, default='')
+    guest_pin_hash = models.CharField(max_length=128, blank=True, default='')
     is_host = models.BooleanField(default=False)
     invited_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -94,6 +95,19 @@ class ReservationParticipant(models.Model):
 
     class Meta:
         ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['reservation', 'user'],
+                condition=models.Q(user__isnull=False),
+                name='uniq_reservation_user_participant',
+            ),
+        ]
+
+    @property
+    def display_nickname(self) -> str:
+        if self.user_id and self.user and self.user.nickname:
+            return self.user.nickname
+        return self.guest_nickname or ''
 
     def __str__(self):
         name = self.user.nickname if self.user else self.guest_nickname

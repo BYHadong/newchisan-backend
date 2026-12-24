@@ -11,11 +11,15 @@ WEEKDAYS_KO = ['월', '화', '수', '목', '금', '토', '일']
 
 
 class GoodsItemSerializer(serializers.ModelSerializer):
-    """Serializer for GoodsItem."""
+    """Serializer for GoodsItem (supports multiple receivers)."""
 
     is_received = serializers.BooleanField(source='is_verified', read_only=True)
     created_by_id = serializers.IntegerField(source='created_by.id', read_only=True, allow_null=True)
-    receiver_user_id = serializers.IntegerField(required=False, allow_null=True)
+    receiver_user_id = serializers.IntegerField(required=False, allow_null=True, write_only=True)
+    receiver_user_ids = serializers.ListField(
+        child=serializers.IntegerField(), required=False, allow_empty=True, write_only=True
+    )
+    receiver = serializers.CharField(required=False, allow_blank=True, max_length=300)
 
     class Meta:
         model = GoodsItem
@@ -28,6 +32,7 @@ class GoodsItemSerializer(serializers.ModelSerializer):
             'given_date',
             'receiver',
             'receiver_user_id',
+            'receiver_user_ids',
             'received_date',
             'description',
             'photo_assets',
@@ -39,32 +44,89 @@ class GoodsItemSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ('id', 'created_by_id', 'is_verified', 'is_received', 'created_at')
 
-    def validate(self, attrs):
-        if self.instance is None:
-            receiver_user_id = attrs.get('receiver_user_id')
-            raw_receiver = (attrs.get('receiver') or '').strip().lstrip('@').strip()
-            receiver_user = None
-            if receiver_user_id is not None:
-                receiver_user = User.objects.filter(id=receiver_user_id, is_active=True).first()
-                if receiver_user is None:
-                    raise serializers.ValidationError(
-                        {'receiver_user_id': '유효한 수령자 회원을 선택해주세요.'}
-                    )
-            elif raw_receiver:
-                receiver_user = User.objects.filter(
-                    nickname__iexact=raw_receiver, is_active=True
-                ).first()
-                if receiver_user is None:
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        receivers = list(instance.receivers.all().order_by('id'))
+        if not receivers and instance.receiver_user_id:
+            receivers = [instance.receiver_user]
+        data['receivers'] = [{'id': u.id, 'nickname': u.nickname} for u in receivers]
+        data['receiver_user_ids'] = [u.id for u in receivers]
+        data['receiver_user_id'] = receivers[0].id if receivers else None
+        if receivers:
+            data['receiver'] = ', '.join(u.nickname for u in receivers)
+        return data
+
+    def _resolve_receivers(self, attrs):
+        """Return list of User objects, or None when no receiver input was supplied."""
+        if 'receiver_user_ids' in attrs:
+            ids = list(dict.fromkeys(attrs['receiver_user_ids']))
+            users = {u.id: u for u in User.objects.filter(id__in=ids, is_active=True)}
+            if len(users) != len(ids):
+                raise serializers.ValidationError(
+                    {'receiver_user_ids': '유효한 수령자 회원을 선택해주세요.'}
+                )
+            return [users[i] for i in ids]
+        if attrs.get('receiver_user_id') is not None:
+            user = User.objects.filter(id=attrs['receiver_user_id'], is_active=True).first()
+            if user is None:
+                raise serializers.ValidationError(
+                    {'receiver_user_id': '유효한 수령자 회원을 선택해주세요.'}
+                )
+            return [user]
+        raw = (attrs.get('receiver') or '').strip()
+        if raw:
+            names = [n.strip().lstrip('@').strip() for n in raw.split(',')]
+            users = []
+            for name in filter(None, names):
+                user = User.objects.filter(nickname__iexact=name, is_active=True).first()
+                if user is None:
                     raise serializers.ValidationError(
                         {'receiver': '존재하지 않는 회원입니다. 회원 검색으로 수령자를 선택해주세요.'}
                     )
-            else:
-                raise serializers.ValidationError({'receiver': '수령자를 선택해주세요.'})
+                if user not in users:
+                    users.append(user)
+            return users
+        return None
 
-            attrs['receiver_user'] = receiver_user
-            attrs['receiver_user_id'] = receiver_user.id
-            attrs['receiver'] = receiver_user.nickname
+    def validate(self, attrs):
+        users = self._resolve_receivers(attrs)
+        if users is None and self.instance is None:
+            raise serializers.ValidationError({'receiver': '수령자를 선택해주세요.'})
+        if users is not None:
+            if not users:
+                raise serializers.ValidationError({'receiver': '수령자를 선택해주세요.'})
+            request = self.context.get('request')
+            me = getattr(request, 'user', None)
+            if me is not None and getattr(me, 'id', None) and any(u.id == me.id for u in users):
+                raise serializers.ValidationError(
+                    {'receiver_user_ids': '자기 자신은 수령자로 지정할 수 없습니다.'}
+                )
+        for key in ('receiver_user_ids', 'receiver_user_id'):
+            attrs.pop(key, None)
+        attrs['_receiver_users'] = users
         return attrs
+
+    def _apply_receivers(self, item, users):
+        if users is None:
+            return
+        item.receivers.set(users)
+        item.receiver_user = users[0]
+        item.receiver = ', '.join(u.nickname for u in users)
+        item.save(update_fields=['receiver_user', 'receiver'])
+
+    def create(self, validated_data):
+        users = validated_data.pop('_receiver_users', None)
+        validated_data.pop('receiver', None)
+        item = super().create(validated_data)
+        self._apply_receivers(item, users)
+        return item
+
+    def update(self, instance, validated_data):
+        users = validated_data.pop('_receiver_users', None)
+        validated_data.pop('receiver', None)
+        item = super().update(instance, validated_data)
+        self._apply_receivers(item, users)
+        return item
 
 
 class TempUseItemSerializer(serializers.ModelSerializer):

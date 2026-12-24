@@ -1,7 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -178,12 +179,95 @@ class ReservationsAPITestCase(APITestCase):
 
         join_res = self.client.post(
             reverse('invite-join', kwargs={'token': self.invite_link.token}),
-            {'nickname': '외부게스트'},
+            {'nickname': '외부게스트', 'pin': '1234'},
             format='json',
         )
         self.assertEqual(join_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(join_res.data['inviter_name'], '하늘')
         self.assertEqual(len(join_res.data['reservation']['participants']), 2)
+        self.assertEqual(len(join_res.data['participants']), 2)
+
+    def test_guest_pin_validation_cancel_and_host_removal(self):
+        join_url = reverse('invite-join', kwargs={'token': self.invite_link.token})
+        cancel_url = reverse('invite-cancel', kwargs={'token': self.invite_link.token})
+
+        for bad_pin in ('', '12', '12345', 'abcd'):
+            res = self.client.post(join_url, {'nickname': '게스트', 'pin': bad_pin}, format='json')
+            self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        ok = self.client.post(join_url, {'nickname': '게스트', 'pin': '4321'}, format='json')
+        self.assertEqual(ok.status_code, status.HTTP_201_CREATED)
+        guest = ReservationParticipant.objects.get(pk=ok.data['participant_id'])
+        self.assertNotEqual(guest.guest_pin_hash, '4321')
+
+        dup = self.client.post(join_url, {'nickname': '게스트', 'pin': '1111'}, format='json')
+        self.assertEqual(dup.status_code, status.HTTP_400_BAD_REQUEST)
+
+        wrong = self.client.post(cancel_url, {'nickname': '게스트', 'pin': '0000'}, format='json')
+        self.assertEqual(wrong.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(wrong.data['detail'], '닉네임 또는 PIN이 올바르지 않습니다.')
+
+        good = self.client.post(cancel_url, {'nickname': '게스트', 'pin': '4321'}, format='json')
+        self.assertEqual(good.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(good.data['participants']), 1)
+
+        # Host removes a guest from authenticated detail; GENERAL cannot.
+        again = self.client.post(join_url, {'nickname': '게스트2', 'pin': '1357'}, format='json')
+        pid = again.data['participant_id']
+        del_url = reverse(
+            'reservation-participant-delete',
+            kwargs={'pk': self.reservation.id, 'participant_id': pid},
+        )
+        self.client.force_authenticate(user=self.general)
+        self.assertEqual(self.client.delete(del_url).status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(user=self.member)
+        self.assertEqual(self.client.delete(del_url).status_code, status.HTTP_200_OK)
+        self.assertFalse(ReservationParticipant.objects.filter(pk=pid).exists())
+
+    def test_expired_invite_returns_410_and_invite_expiry_options(self):
+        self.invite_link.expires_at = timezone.now() - timedelta(minutes=1)
+        self.invite_link.save()
+        kwargs = {'token': self.invite_link.token}
+        res = self.client.get(reverse('invite-detail', kwargs=kwargs))
+        self.assertEqual(res.status_code, status.HTTP_410_GONE)
+        self.assertEqual(res.data['detail'], '만료된 초대 링크입니다.')
+        for name in ('invite-join', 'invite-cancel'):
+            r = self.client.post(
+                reverse(name, kwargs=kwargs), {'nickname': 'x', 'pin': '1234'}, format='json'
+            )
+            self.assertEqual(r.status_code, status.HTTP_410_GONE)
+
+        self.client.force_authenticate(user=self.member)
+        inv_url = reverse('reservation-invite-create', kwargs={'pk': self.reservation.id})
+        default = self.client.post(inv_url)
+        self.assertEqual(default.status_code, status.HTTP_201_CREATED)
+        self.assertFalse(default.data['is_expired'])
+        five = self.client.post(inv_url, {'expires_in': '5m'}, format='json')
+        self.assertEqual(five.status_code, status.HTTP_201_CREATED)
+        delta = five.data['expires_at'] - timezone.now()
+        self.assertTrue(timedelta(minutes=4) < delta <= timedelta(minutes=5))
+        bad = self.client.post(inv_url, {'expires_in': '2d'}, format='json')
+        self.assertEqual(bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_join_cancel_rejoin_and_nicknames(self):
+        self.client.force_authenticate(user=self.general)
+        join_url = reverse('reservation-join', kwargs={'pk': self.reservation.id})
+        leave_url = reverse('reservation-leave', kwargs={'pk': self.reservation.id})
+        first = self.client.post(join_url)
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.post(join_url).status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(self.client.post(leave_url).status_code, status.HTTP_200_OK)
+        again = self.client.post(join_url)
+        self.assertEqual(again.status_code, status.HTTP_200_OK)
+        nicknames = [p['nickname'] for p in again.data['participants']]
+        self.assertEqual(nicknames, ['하늘', '지호'])
+        self.assertEqual(again.data['host_name'], '하늘')
+        self.assertEqual(
+            ReservationParticipant.objects.filter(
+                reservation=self.reservation, user=self.general
+            ).count(),
+            1,
+        )
 
     def test_host_membership_can_update_and_delete_own_reservation(self):
         detail_url = reverse('reservation-detail', kwargs={'pk': self.reservation.id})
