@@ -10,6 +10,7 @@ from .permissions import IsAdminRole
 from .serializers import (
     LoginSerializer,
     SignupSerializer,
+    UserMentionSerializer,
     UserRoleUpdateSerializer,
     UserSerializer,
 )
@@ -86,3 +87,17 @@ class AdminUserRoleUpdateView(generics.UpdateAPIView):
     serializer_class = UserRoleUpdateSerializer
     queryset = User.objects.all()
     http_method_names = ['patch']
+
+
+class UserMentionListView(generics.ListAPIView):
+    """Search active users by nickname for @mention tagging."""
+
+    permission_classes = (IsAuthenticated,)
+    serializer_class = UserMentionSerializer
+
+    def get_queryset(self):
+        queryset = User.objects.filter(is_active=True).order_by('nickname')
+        query = self.request.query_params.get('q', '').strip().lstrip('@').strip()
+        if query:
+            queryset = queryset.filter(nickname__icontains=query)
+        return queryset[:20]

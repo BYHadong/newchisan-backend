@@ -70,3 +70,14 @@ class CommunityAPITestCase(APITestCase):
         bad = SimpleUploadedFile('bad.txt', b'not an image', content_type='text/plain')
         bad_res = self.client.post(reverse('upload-image'), {'file': bad}, format='multipart')
         self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_goods_resolves_at_mention_receiver_user(self):
+        self.client.force_authenticate(user=self.user)
+        res = self.client.post(
+            reverse('goods-list-create'),
+            {'name': '포토카드', 'receiver': '@하늘'},
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data['receiver'], '하늘')
+        self.assertEqual(res.data['receiver_user_id'], self.user.id)

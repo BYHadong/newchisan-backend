@@ -12,6 +12,7 @@ class GoodsItemSerializer(serializers.ModelSerializer):
     """Serializer for GoodsItem."""
 
     is_received = serializers.BooleanField(source='is_verified', read_only=True)
+    receiver_user_id = serializers.IntegerField(required=False, allow_null=True)
 
     class Meta:
         model = GoodsItem
@@ -23,6 +24,7 @@ class GoodsItemSerializer(serializers.ModelSerializer):
             'giver',
             'given_date',
             'receiver',
+            'receiver_user_id',
             'received_date',
             'description',
             'photo_assets',

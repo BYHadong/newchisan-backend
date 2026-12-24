@@ -5,6 +5,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import User
+
 from .models import GoodsItem, TempUseItem
 from .serializers import GoodsItemSerializer, TempUseItemSerializer
 
@@ -26,11 +28,23 @@ class GoodsListCreateView(generics.ListCreateAPIView):
         giver = serializer.validated_data.get('giver') or nickname
         given_date = serializer.validated_data.get('given_date') or timezone.localtime().strftime('%Y.%m.%d')
         photo_assets = serializer.validated_data.get('photo_assets') or ['assets/images/event_book.png']
+
+        raw_receiver = (serializer.validated_data.get('receiver') or '').strip().lstrip('@').strip()
+        receiver_user_id = serializer.validated_data.get('receiver_user_id')
+        receiver_user = None
+        if receiver_user_id:
+            receiver_user = User.objects.filter(id=receiver_user_id, is_active=True).first()
+        if receiver_user is None and raw_receiver:
+            receiver_user = User.objects.filter(nickname__iexact=raw_receiver, is_active=True).first()
+        final_receiver = receiver_user.nickname if receiver_user else raw_receiver
+
         serializer.save(
             created_by=self.request.user,
             requester_name=requester_name,
             giver=giver,
             given_date=given_date,
+            receiver=final_receiver,
+            receiver_user=receiver_user,
             photo_assets=photo_assets,
         )
 

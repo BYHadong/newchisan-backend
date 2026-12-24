@@ -32,7 +32,7 @@ class User(AbstractBaseUser, PermissionsMixin):
         GENERAL = 'GENERAL', '일반'
 
     email = models.EmailField(unique=True)
-    nickname = models.CharField(max_length=50)
+    nickname = models.CharField(max_length=50, unique=True)
     role = models.CharField(
         max_length=20,
         choices=Role.choices,

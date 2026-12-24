@@ -71,3 +71,28 @@ class AccountsAPITestCase(APITestCase):
         self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
         self.general.refresh_from_db()
         self.assertEqual(self.general.role, 'MEMBERSHIP')
+
+    def test_nickname_validation_and_mentions_search(self):
+        # Reject spaces in nickname
+        bad_space = self.client.post(
+            reverse('auth-signup'),
+            {'email': 'space@example.com', 'nickname': '공백 있음', 'password': 'password123!'},
+            format='json',
+        )
+        self.assertEqual(bad_space.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Reject duplicate nickname (even with @ prefix)
+        dup_nick = self.client.post(
+            reverse('auth-signup'),
+            {'email': 'dup@example.com', 'nickname': '@일반유저', 'password': 'password123!'},
+            format='json',
+        )
+        self.assertEqual(dup_nick.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Mentions search requires auth and hides email
+        self.client.force_authenticate(user=self.general)
+        m_res = self.client.get(reverse('user-mentions'), {'q': '@일반'})
+        self.assertEqual(m_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(m_res.data), 1)
+        self.assertEqual(m_res.data[0]['handle'], '@일반유저')
+        self.assertNotIn('email', m_res.data[0])

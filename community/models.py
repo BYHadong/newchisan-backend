@@ -11,6 +11,13 @@ class GoodsItem(models.Model):
     giver = models.CharField(max_length=50, blank=True, default='')
     given_date = models.CharField(max_length=30, blank=True, default='')
     receiver = models.CharField(max_length=50, blank=True, default='')
+    receiver_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='received_goods_items',
+    )
     received_date = models.CharField(max_length=30, blank=True, default='미수령')
     description = models.TextField(blank=True, default='')
     photo_assets = models.JSONField(default=list, blank=True)
