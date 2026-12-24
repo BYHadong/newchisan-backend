@@ -13,6 +13,7 @@ build/
 
 # Django
 *.log
+logs/
 *.pot
 *.pyc
 local_settings.py

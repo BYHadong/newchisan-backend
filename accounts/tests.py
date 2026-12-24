@@ -96,3 +96,7 @@ class AccountsAPITestCase(APITestCase):
         self.assertEqual(len(m_res.data), 1)
         self.assertEqual(m_res.data[0]['handle'], '@일반유저')
         self.assertNotIn('email', m_res.data[0])
+
+        id_res = self.client.get(reverse('user-mentions'), {'q': f'#{self.general.id}'})
+        self.assertEqual(id_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(any(row['id'] == self.general.id for row in id_res.data))

@@ -1,3 +1,5 @@
+import logging
+
 from django.db.models import Q
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -15,6 +17,8 @@ from .serializers import (
     UserSerializer,
 )
 
+logger = logging.getLogger('accounts')
+
 
 class SignupView(APIView):
     """Register a new GENERAL user and return JWT tokens."""
@@ -28,6 +32,7 @@ class SignupView(APIView):
         user = serializer.save()
         refresh = RefreshToken.for_user(user)
         user_data = UserSerializer(user).data
+        logger.info('User signed up id=%s role=%s', user.id, user.role)
         return Response(
             {
                 'id': user.id,
@@ -51,6 +56,7 @@ class LoginView(APIView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        logger.info('User logged in id=%s', serializer.validated_data['user']['id'])
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
@@ -97,7 +103,12 @@ class UserMentionListView(generics.ListAPIView):
 
     def get_queryset(self):
         queryset = User.objects.filter(is_active=True).order_by('nickname')
-        query = self.request.query_params.get('q', '').strip().lstrip('@').strip()
-        if query:
-            queryset = queryset.filter(nickname__icontains=query)
+        raw_query = self.request.query_params.get('q', '').strip()
+        if raw_query:
+            cleaned = raw_query.lstrip('@').strip()
+            q_filter = Q(nickname__icontains=cleaned)
+            id_candidate = raw_query.lstrip('#').strip()
+            if id_candidate.isdigit():
+                q_filter |= Q(id=int(id_candidate))
+            queryset = queryset.filter(q_filter)
         return queryset[:20]

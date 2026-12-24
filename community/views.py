@@ -1,3 +1,6 @@
+import logging
+
+from django.db.models import F
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
@@ -9,6 +12,8 @@ from accounts.models import User
 
 from .models import GoodsItem, TempUseItem
 from .serializers import GoodsItemSerializer, TempUseItemSerializer
+
+logger = logging.getLogger('community')
 
 
 class GoodsListCreateView(generics.ListCreateAPIView):
@@ -28,17 +33,12 @@ class GoodsListCreateView(generics.ListCreateAPIView):
         giver = serializer.validated_data.get('giver') or nickname
         given_date = serializer.validated_data.get('given_date') or timezone.localtime().strftime('%Y.%m.%d')
         photo_assets = serializer.validated_data.get('photo_assets') or []
+        receiver_user = serializer.validated_data.get('receiver_user')
+        final_receiver = serializer.validated_data.get('receiver') or (
+            receiver_user.nickname if receiver_user else ''
+        )
 
-        raw_receiver = (serializer.validated_data.get('receiver') or '').strip().lstrip('@').strip()
-        receiver_user_id = serializer.validated_data.get('receiver_user_id')
-        receiver_user = None
-        if receiver_user_id:
-            receiver_user = User.objects.filter(id=receiver_user_id, is_active=True).first()
-        if receiver_user is None and raw_receiver:
-            receiver_user = User.objects.filter(nickname__iexact=raw_receiver, is_active=True).first()
-        final_receiver = receiver_user.nickname if receiver_user else raw_receiver
-
-        serializer.save(
+        item = serializer.save(
             created_by=self.request.user,
             requester_name=requester_name,
             giver=giver,
@@ -46,6 +46,12 @@ class GoodsListCreateView(generics.ListCreateAPIView):
             receiver=final_receiver,
             receiver_user=receiver_user,
             photo_assets=photo_assets,
+        )
+        logger.info(
+            'Goods item created id=%s created_by=%s receiver_user_id=%s',
+            item.id,
+            self.request.user.id,
+            item.receiver_user_id,
         )
 
 
@@ -56,8 +62,27 @@ class GoodsVerifyView(APIView):
 
     def post(self, request, pk):
         item = get_object_or_404(GoodsItem, pk=pk)
+        user = request.user
+        is_admin = user.role == User.Role.ADMIN
+        if item.receiver_user_id is not None:
+            is_receiver = item.receiver_user_id == user.id
+        else:
+            is_receiver = bool(item.receiver) and item.receiver == user.nickname
+
+        if not (is_admin or is_receiver):
+            logger.warning(
+                'Unauthorized goods verification attempt goods_id=%s user_id=%s receiver_user_id=%s',
+                item.id,
+                user.id,
+                item.receiver_user_id,
+            )
+            return Response(
+                {'detail': '지정된 수령자만 수령 확인을 할 수 있습니다.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         item.is_verified = True
-        item.verified_by = request.user
+        item.verified_by = user
         item.received_date = timezone.localtime().strftime('%Y.%m.%d')
         verification_photo = request.data.get('verification_photo_asset')
         update_fields = ['is_verified', 'verified_by', 'received_date']
@@ -65,6 +90,7 @@ class GoodsVerifyView(APIView):
             item.verification_photo_asset = str(verification_photo)
             update_fields.append('verification_photo_asset')
         item.save(update_fields=update_fields)
+        logger.info('Goods item verified id=%s verified_by=%s', item.id, user.id)
         return Response(GoodsItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def patch(self, request, pk):
@@ -74,8 +100,14 @@ class GoodsVerifyView(APIView):
 class TempUseListCreateView(generics.ListCreateAPIView):
     """List temporary use items or create a new one."""
 
-    queryset = TempUseItem.objects.all()
     serializer_class = TempUseItemSerializer
+
+    def get_queryset(self):
+        return TempUseItem.objects.order_by(
+            F('use_date').asc(nulls_last=True),
+            F('start_time').asc(nulls_last=True),
+            'id',
+        )
 
     def get_permissions(self):
         if self.request.method == 'POST':
@@ -89,10 +121,18 @@ class TempUseListCreateView(generics.ListCreateAPIView):
             or serializer.validated_data.get('title')
             or ''
         )
-        serializer.save(
+        item = serializer.save(
             created_by=self.request.user,
             user_name=user_name,
             detail_purpose=detail_purpose,
+        )
+        logger.info(
+            'Temp use item created id=%s created_by=%s use_date=%s start_time=%s end_time=%s',
+            item.id,
+            self.request.user.id,
+            item.use_date,
+            item.start_time,
+            item.end_time,
         )
 
 
@@ -105,6 +145,7 @@ class TempUseCompleteView(APIView):
         item = get_object_or_404(TempUseItem, pk=pk)
         item.is_completed = True
         item.save(update_fields=['is_completed'])
+        logger.info('Temp use item completed id=%s user_id=%s', item.id, request.user.id)
         return Response(TempUseItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def patch(self, request, pk):

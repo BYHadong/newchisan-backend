@@ -60,6 +60,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'config.middleware.RequestLoggingMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -199,5 +200,82 @@ CORS_ALLOW_CREDENTIALS = True
 MAILERS = {
     'default': {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
+    },
+}
+
+LOG_DIR = Path(os.getenv('LOG_DIR', str(BASE_DIR / 'logs')))
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'info_only': {
+            '()': 'config.logging.ExactLevelFilter',
+            'level': 20,  # logging.INFO
+        },
+        'warning_only': {
+            '()': 'config.logging.ExactLevelFilter',
+            'level': 30,  # logging.WARNING
+        },
+    },
+    'formatters': {
+        'kst_level': {
+            '()': 'config.logging.KSTLevelLineFormatter',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'stream': 'ext://sys.stdout',
+            'formatter': 'kst_level',
+            'level': 'INFO',
+        },
+        'info_file': {
+            '()': 'config.logging.DailyLevelFileHandler',
+            'level_name': 'info',
+            'formatter': 'kst_level',
+            'filters': ['info_only'],
+            'level': 'INFO',
+        },
+        'warning_file': {
+            '()': 'config.logging.DailyLevelFileHandler',
+            'level_name': 'warning',
+            'formatter': 'kst_level',
+            'filters': ['warning_only'],
+            'level': 'WARNING',
+        },
+        'error_file': {
+            '()': 'config.logging.DailyLevelFileHandler',
+            'level_name': 'error',
+            'formatter': 'kst_level',
+            'level': 'ERROR',
+        },
+    },
+    'loggers': {
+        'newchisan': {
+            'handlers': ['console', 'info_file', 'warning_file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'accounts': {
+            'handlers': ['console', 'info_file', 'warning_file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'reservations': {
+            'handlers': ['console', 'info_file', 'warning_file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'community': {
+            'handlers': ['console', 'info_file', 'warning_file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console', 'info_file', 'warning_file', 'error_file'],
+            'level': 'INFO',
+            'propagate': False,
+        },
     },
 }

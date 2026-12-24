@@ -58,6 +58,8 @@ class TempUseItem(models.Model):
     user_name = models.CharField(max_length=50, blank=True, default='')
     time_label = models.CharField(max_length=80, blank=True, default='')
     use_date = models.DateField(null=True, blank=True)
+    start_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
     detail_purpose = models.TextField(blank=True, default='')
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -70,7 +72,7 @@ class TempUseItem(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ['-created_at']
+        ordering = ['use_date', 'start_time', 'id']
 
     def __str__(self):
         return f'{self.title} ({self.user_name})'

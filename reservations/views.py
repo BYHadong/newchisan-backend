@@ -1,3 +1,5 @@
+import logging
+
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -12,6 +14,8 @@ from accounts.permissions import IsMembershipOrAdmin
 from .models import GuestInviteLink, Reservation, ReservationParticipant
 from .permissions import IsHostOrAdmin
 from .serializers import ReservationSerializer, ReservationWriteSerializer
+
+logger = logging.getLogger('reservations')
 
 
 def _check_overlap(start_at, end_at, exclude_id=None):
@@ -76,6 +80,7 @@ class ReservationListCreateView(generics.ListCreateAPIView):
             )
 
         out = ReservationSerializer(reservation)
+        logger.info('Reservation created id=%s host_id=%s', reservation.id, request.user.id)
         return Response(out.data, status=status.HTTP_201_CREATED)
 
 
@@ -143,6 +148,7 @@ class ReservationJoinView(APIView):
             user=request.user,
             is_host=False,
         )
+        logger.info('User joined reservation id=%s user_id=%s', reservation.id, request.user.id)
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)
 
 

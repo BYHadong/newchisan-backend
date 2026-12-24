@@ -37,6 +37,7 @@ class ReservationsAPITestCase(APITestCase):
         self.reservation = Reservation.objects.create(
             id='base-res-1201',
             title='기본 모임',
+            notice='음료는 각자 지참해주세요.',
             start_at=self.base_start,
             end_at=self.base_end,
             host=self.member,
@@ -212,3 +213,14 @@ class ReservationsAPITestCase(APITestCase):
         del_res = self.client.delete(detail_url)
         self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(Reservation.objects.filter(pk=self.reservation.id).exists())
+
+    def test_notice_loaded_on_list_and_detail(self):
+        list_res = self.client.get(reverse('reservation-list-create'))
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_res.data[0]['notice'], '음료는 각자 지참해주세요.')
+
+        detail_res = self.client.get(
+            reverse('reservation-detail', kwargs={'pk': self.reservation.id})
+        )
+        self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_res.data['notice'], '음료는 각자 지참해주세요.')
