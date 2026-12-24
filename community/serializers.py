@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, time
 import logging
 
 from django.utils import timezone
@@ -11,6 +11,18 @@ from .models import GoodsItem, TempUseItem
 logger = logging.getLogger('community')
 
 WEEKDAYS_KO = ['월', '화', '수', '목', '금', '토', '일']
+
+
+def _format_temp_use_duration(start_time: time, end_time: time) -> str:
+    total_minutes = max(
+        0, (end_time.hour * 60 + end_time.minute) - (start_time.hour * 60 + start_time.minute)
+    )
+    hours, minutes = divmod(total_minutes, 60)
+    if hours and minutes:
+        return f'{hours}시간 {minutes}분'
+    if hours:
+        return f'{hours}시간'
+    return f'{minutes}분'
 
 
 class GoodsItemSerializer(serializers.ModelSerializer):
@@ -263,11 +275,10 @@ class TempUseItemSerializer(serializers.ModelSerializer):
     def get_date_label(self, obj) -> str:
         d = self._effective_date(obj)
         wd = WEEKDAYS_KO[d.weekday()]
-        if obj.start_time and obj.end_time:
-            return f'{d.month}월 {d.day}일 ({wd}) · {obj.start_time:%H:%M} ~ {obj.end_time:%H:%M}'
-        if obj.time_label:
-            return obj.time_label
-        return f'{d.month}월 {d.day}일 ({wd}) · 하루'
+        st = obj.start_time or time(0, 0)
+        et = obj.end_time or time(23, 30)
+        dur = _format_temp_use_duration(st, et)
+        return f'{d.month}월 {d.day}일 ({wd}) · {st:%H:%M} ~ {et:%H:%M} ({dur})'
 
     def get_full_date_label(self, obj) -> str:
         d = self._effective_date(obj)

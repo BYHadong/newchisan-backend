@@ -80,7 +80,7 @@ class CommunityAPITestCase(APITestCase):
         )
         self.assertEqual(t_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(t_res.data['created_by_id'], self.other.id)
-        self.assertEqual(t_res.data['date_label'], '11월 20일 (금) · 14:00 ~ 16:00')
+        self.assertEqual(t_res.data['date_label'], '11월 20일 (금) · 14:00 ~ 16:00 (2시간)')
         temp_id = t_res.data['id']
 
         c_res = self.client.post(reverse('temp-use-complete', kwargs={'pk': temp_id}))
@@ -431,7 +431,7 @@ class CommunityAPITestCase(APITestCase):
         )
         self.assertEqual(updated.status_code, status.HTTP_200_OK)
         self.assertEqual(updated.data['title'], long_purpose[:22] + '...')
-        self.assertEqual(updated.data['date_label'], '11월 20일 (금) · 15:00 ~ 17:30')
+        self.assertEqual(updated.data['date_label'], '11월 20일 (금) · 15:00 ~ 17:30 (2시간 30분)')
 
         # Legacy row (created_by=None) allows matching user_name and ADMIN delete
         legacy = TempUseItem.objects.create(
@@ -451,3 +451,39 @@ class CommunityAPITestCase(APITestCase):
         self.client.force_authenticate(user=self.admin)
         self.assertEqual(self.client.delete(legacy_url).status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(TempUseItem.objects.filter(pk=legacy.id).exists())
+
+    def test_temp_use_legacy_all_day_format_and_backfill(self):
+        from importlib import import_module
+        from django.apps import apps
+
+        legacy = TempUseItem.objects.create(
+            title='밥먹으러감',
+            user_name='하늘',
+            time_label='12월 23일 (수) · 하루',
+            use_date=date(2026, 12, 23),
+            start_time=None,
+            end_time=None,
+            created_by=self.user,
+        )
+        # Even before backfill, serializer formats null times as 00:00 ~ 23:30 (23시간 30분)
+        pre_res = self.client.get(reverse('temp-use-detail', kwargs={'pk': legacy.id}))
+        self.assertEqual(pre_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            pre_res.data['date_label'], '12월 23일 (수) · 00:00 ~ 23:30 (23시간 30분)'
+        )
+        self.assertNotIn('하루', pre_res.data['date_label'])
+
+        # Running migration 0007 backfills DB columns to 00:00 / 23:30 and clears '하루' time_label
+        mig = import_module('community.migrations.0007_backfill_temp_use_all_day_times')
+        mig.backfill_temp_use_all_day_times(apps, None)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.start_time, time(0, 0))
+        self.assertEqual(legacy.end_time, time(23, 30))
+        self.assertEqual(legacy.time_label, '')
+
+        post_res = self.client.get(reverse('temp-use-detail', kwargs={'pk': legacy.id}))
+        self.assertEqual(post_res.data['start_time'], '00:00')
+        self.assertEqual(post_res.data['end_time'], '23:30')
+        self.assertEqual(
+            post_res.data['date_label'], '12월 23일 (수) · 00:00 ~ 23:30 (23시간 30분)'
+        )
