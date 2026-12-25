@@ -157,6 +157,11 @@ class ReservationJoinView(APIView):
                 {'detail': '이미 참가 중인 예약입니다.'},
                 status=status.HTTP_409_CONFLICT,
             )
+        if reservation.is_recruitment_closed:
+            return Response(
+                {'detail': '모집이 마감된 예약입니다.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if reservation.participants.count() >= reservation.max_participants:
             return Response(
                 {'detail': '모집 인원이 마감되었습니다.'},
@@ -304,6 +309,12 @@ class InviteDetailView(APIView):
         link = _get_invite_link(token)
         expired = _is_expired(link)
         reservation = link.reservation
+        can_register = (
+            (not expired)
+            and (reservation.status == Reservation.Status.CONFIRMED)
+            and (not reservation.is_recruitment_closed)
+            and (reservation.participants.count() < reservation.max_participants)
+        )
         return Response(
             {
                 'token': link.token,
@@ -311,7 +322,8 @@ class InviteDetailView(APIView):
                 'is_active': link.is_active,
                 'expires_at': link.expires_at,
                 'is_expired': expired,
-                'can_register': not expired,
+                'is_recruitment_closed': reservation.is_recruitment_closed,
+                'can_register': can_register,
                 'reservation': ReservationSerializer(reservation).data,
                 'participants': _participants_payload(reservation),
             },
@@ -349,6 +361,11 @@ class InviteJoinView(APIView):
             if reservation.status != Reservation.Status.CONFIRMED:
                 return Response(
                     {'detail': '취소된 예약에는 참가할 수 없습니다.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if reservation.is_recruitment_closed:
+                return Response(
+                    {'detail': '모집이 마감된 예약입니다.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if reservation.participants.count() >= reservation.max_participants:

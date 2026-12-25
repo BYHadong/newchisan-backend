@@ -42,6 +42,7 @@ class Reservation(models.Model):
         choices=Status.choices,
         default=Status.CONFIRMED,
     )
+    is_recruitment_closed = models.BooleanField(default=False)
     image_asset = models.CharField(
         max_length=1000,
         blank=True,

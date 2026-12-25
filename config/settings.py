@@ -204,6 +204,8 @@ MAILERS = {
 }
 
 LOG_DIR = Path(os.getenv('LOG_DIR', str(BASE_DIR / 'logs')))
+LOG_RETENTION_DAYS = int(os.getenv('LOG_RETENTION_DAYS', '30'))
+LOG_MAX_BYTES = int(os.getenv('LOG_MAX_BYTES', str(50 * 1024 * 1024)))
 
 LOGGING = {
     'version': 1,

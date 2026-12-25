@@ -378,6 +378,76 @@ class ReservationsAPITestCase(APITestCase):
             md_res.data['date_label'], '12월 10일 (금) · 14:00 ~ 12월 12일 16:00 (50시간)'
         )
 
+    def test_recruitment_closed_toggle_and_join_blocking(self):
+        detail_url = reverse('reservation-detail', kwargs={'pk': self.reservation.id})
+        join_url = reverse('reservation-join', kwargs={'pk': self.reservation.id})
+        leave_url = reverse('reservation-leave', kwargs={'pk': self.reservation.id})
+        inv_detail_url = reverse('invite-detail', kwargs={'token': self.invite_link.token})
+        inv_join_url = reverse('invite-join', kwargs={'token': self.invite_link.token})
+
+        # Existing member joins while open
+        self.client.force_authenticate(user=self.general)
+        self.assertEqual(self.client.post(join_url).status_code, status.HTTP_200_OK)
+
+        # Non-host cannot toggle recruitment closed
+        self.assertEqual(
+            self.client.patch(
+                detail_url, {'is_recruitment_closed': True}, format='json'
+            ).status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+
+        # Host closes recruitment
+        self.client.force_authenticate(user=self.member)
+        closed_res = self.client.patch(
+            detail_url, {'is_recruitment_closed': True}, format='json'
+        )
+        self.assertEqual(closed_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(closed_res.data['is_recruitment_closed'])
+        self.assertEqual(closed_res.data['status'], '모집 마감')
+
+        # New member cannot join -> 400
+        late_user = User.objects.create_user(
+            email='late@example.com',
+            nickname='늦은유저',
+            password='password123!',
+            role=User.Role.GENERAL,
+        )
+        self.client.force_authenticate(user=late_user)
+        blocked_join = self.client.post(join_url)
+        self.assertEqual(blocked_join.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(blocked_join.data['detail'], '모집이 마감된 예약입니다.')
+
+        # Guest invite landing reports can_register=False & is_recruitment_closed=True, and join -> 400
+        self.client.credentials()
+        inv_res = self.client.get(inv_detail_url)
+        self.assertEqual(inv_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(inv_res.data['is_recruitment_closed'])
+        self.assertFalse(inv_res.data['can_register'])
+
+        blocked_guest = self.client.post(
+            inv_join_url, {'nickname': '새게스트', 'pin': '1234'}, format='json'
+        )
+        self.assertEqual(blocked_guest.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(blocked_guest.data['detail'], '모집이 마감된 예약입니다.')
+
+        # Already-joined participant can still cancel/leave while closed
+        self.client.force_authenticate(user=self.general)
+        left = self.client.post(leave_url)
+        self.assertEqual(left.status_code, status.HTTP_200_OK)
+
+        # ADMIN or host reopens recruitment -> status returns to 모집 중 and join succeeds
+        self.client.force_authenticate(user=self.admin)
+        reopened = self.client.patch(
+            detail_url, {'is_recruitment_closed': False}, format='json'
+        )
+        self.assertEqual(reopened.status_code, status.HTTP_200_OK)
+        self.assertFalse(reopened.data['is_recruitment_closed'])
+        self.assertEqual(reopened.data['status'], '모집 중')
+
+        self.client.force_authenticate(user=self.general)
+        self.assertEqual(self.client.post(join_url).status_code, status.HTTP_200_OK)
+
     def test_join_cancel_rejoin_and_nicknames(self):
         self.client.force_authenticate(user=self.general)
         join_url = reverse('reservation-join', kwargs={'pk': self.reservation.id})

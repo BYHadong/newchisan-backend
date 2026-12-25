@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time, timedelta
 from io import BytesIO
 import logging
 from pathlib import Path
@@ -204,7 +204,7 @@ class CommunityAPITestCase(APITestCase):
     def test_daily_level_split_logging(self):
         with TemporaryDirectory() as tmp_dir:
             with override_settings(LOG_DIR=tmp_dir):
-                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y-%m-%d')
+                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y_%m_%d')
                 test_logger = logging.getLogger('community')
 
                 def _emit_info():
@@ -228,7 +228,7 @@ class CommunityAPITestCase(APITestCase):
                 info_line = info_path.read_text(encoding='utf-8').strip().splitlines()[-1]
                 self.assertRegex(
                     info_line,
-                    r'^\d{2}:\d{2}:\d{2}\.\d{4} >> _emit_info >> Sample info flow event$',
+                    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{4} >> "tests\._emit_info" >> "Sample info flow event"$',
                 )
 
                 _emit_warning()
@@ -237,7 +237,7 @@ class CommunityAPITestCase(APITestCase):
                 warn_line = warning_path.read_text(encoding='utf-8').strip().splitlines()[-1]
                 self.assertRegex(
                     warn_line,
-                    r'^\d{2}:\d{2}:\d{2}\.\d{4} >> _emit_warning >> Sample warning event$',
+                    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{4} >> "tests\._emit_warning" >> "Sample warning event"$',
                 )
 
                 _emit_error()
@@ -245,7 +245,7 @@ class CommunityAPITestCase(APITestCase):
                 err_line = error_path.read_text(encoding='utf-8').strip().splitlines()[-1]
                 self.assertRegex(
                     err_line,
-                    r'^\d{2}:\d{2}:\d{2}\.\d{4} >> _emit_error >> Sample error event$',
+                    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{4} >> "tests\._emit_error" >> "Sample error event"$',
                 )
 
     @override_settings(GCS_BUCKET_NAME='')
@@ -379,7 +379,7 @@ class CommunityAPITestCase(APITestCase):
                 item = GoodsItem.objects.get(pk=gid)
                 self.assertIsNone(item.verified_by_id)
 
-                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y-%m-%d')
+                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y_%m_%d')
                 info_log = (Path(tmp_dir) / f'{today_str}_info.log').read_text(encoding='utf-8')
                 self.assertIn(
                     'Goods receipt status reset to pending reason=receiver_list_changed',
@@ -487,3 +487,78 @@ class CommunityAPITestCase(APITestCase):
         self.assertEqual(
             post_res.data['date_label'], '12월 23일 (수) · 00:00 ~ 23:30 (23시간 30분)'
         )
+
+    def test_temp_use_auto_status_upcoming_in_progress_completed(self):
+        now_kst = timezone.localtime(timezone.now(), KST)
+        today = now_kst.date()
+        past_day = today - timedelta(days=2)
+        future_day = today + timedelta(days=2)
+
+        past_item = TempUseItem.objects.create(
+            title='과거 사용',
+            user_name='하늘',
+            use_date=past_day,
+            start_time=time(10, 0),
+            end_time=time(12, 0),
+            is_completed=False,
+            created_by=self.user,
+        )
+        active_item = TempUseItem.objects.create(
+            title='진행 중 사용',
+            user_name='하늘',
+            use_date=today,
+            start_time=time(0, 0),
+            end_time=time(23, 59, 59),
+            is_completed=False,
+            created_by=self.user,
+        )
+        upcoming_item = TempUseItem.objects.create(
+            title='예정 사용',
+            user_name='하늘',
+            use_date=future_day,
+            start_time=time(14, 0),
+            end_time=time(16, 0),
+            is_completed=False,
+            created_by=self.user,
+        )
+        manual_done_future = TempUseItem.objects.create(
+            title='수동 완료 예정건',
+            user_name='하늘',
+            use_date=future_day,
+            start_time=time(18, 0),
+            end_time=time(20, 0),
+            is_completed=True,
+            created_by=self.user,
+        )
+
+        res = self.client.get(reverse('temp-use-list-create'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        by_id = {row['id']: row for row in res.data}
+
+        self.assertEqual(by_id[past_item.id]['status'], 'COMPLETED')
+        self.assertEqual(by_id[past_item.id]['status_label'], '사용 완료')
+        self.assertTrue(by_id[past_item.id]['effective_is_completed'])
+
+        self.assertEqual(by_id[active_item.id]['status'], 'IN_PROGRESS')
+        self.assertEqual(by_id[active_item.id]['status_label'], '사용 중')
+        self.assertFalse(by_id[active_item.id]['effective_is_completed'])
+
+        self.assertEqual(by_id[upcoming_item.id]['status'], 'UPCOMING')
+        self.assertEqual(by_id[upcoming_item.id]['status_label'], '예정')
+        self.assertFalse(by_id[upcoming_item.id]['effective_is_completed'])
+
+        self.assertEqual(by_id[manual_done_future.id]['status'], 'COMPLETED')
+        self.assertEqual(by_id[manual_done_future.id]['status_label'], '사용 완료')
+        self.assertTrue(by_id[manual_done_future.id]['effective_is_completed'])
+
+        # Editing upcoming_item to a past date immediately transitions response status to COMPLETED
+        self.client.force_authenticate(user=self.user)
+        patched = self.client.patch(
+            reverse('temp-use-detail', kwargs={'pk': upcoming_item.id}),
+            {'use_date': past_day.isoformat()},
+            format='json',
+        )
+        self.assertEqual(patched.status_code, status.HTTP_200_OK)
+        self.assertEqual(patched.data['status'], 'COMPLETED')
+        self.assertEqual(patched.data['status_label'], '사용 완료')
+        self.assertTrue(patched.data['effective_is_completed'])

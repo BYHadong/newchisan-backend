@@ -99,13 +99,14 @@ class ReservationSerializer(serializers.ModelSerializer):
             'host_id',
             'host_name',
             'max_participants',
+            'is_recruitment_closed',
             'status',
             'reservation_status',
             'image_asset',
             'invite_token',
             'participants',
         )
-        read_only_fields = ('id', 'host_id', 'host_name')
+        read_only_fields = ('id', 'host_id', 'host_name', 'is_recruitment_closed')
 
     def get_host_name(self, obj) -> str:
         if obj.host_id and obj.host and obj.host.nickname:
@@ -133,7 +134,7 @@ class ReservationSerializer(serializers.ModelSerializer):
     def get_status(self, obj) -> str:
         if obj.status == Reservation.Status.CANCELLED:
             return '취소됨'
-        if obj.participants.count() >= obj.max_participants:
+        if obj.is_recruitment_closed or obj.participants.count() >= obj.max_participants:
             return '모집 마감'
         return '모집 중'
 
@@ -156,9 +157,11 @@ class ReservationWriteSerializer(serializers.ModelSerializer):
             'max_participants',
             'image_asset',
             'status',
+            'is_recruitment_closed',
         )
         extra_kwargs = {
             'status': {'required': False},
+            'is_recruitment_closed': {'required': False},
         }
 
     def validate(self, attrs):

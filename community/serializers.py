@@ -1,5 +1,6 @@
-from datetime import date, time
+from datetime import date, datetime, time
 import logging
+from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 from rest_framework import serializers
@@ -10,6 +11,7 @@ from .models import GoodsItem, TempUseItem
 
 logger = logging.getLogger('community')
 
+KST = ZoneInfo('Asia/Seoul')
 WEEKDAYS_KO = ['월', '화', '수', '목', '금', '토', '일']
 
 
@@ -199,6 +201,9 @@ class TempUseItemSerializer(serializers.ModelSerializer):
     purpose = serializers.CharField(source='title', read_only=True)
     requester = serializers.CharField(source='user_name', read_only=True)
     created_by_id = serializers.IntegerField(source='created_by.id', read_only=True, allow_null=True)
+    status = serializers.SerializerMethodField()
+    status_label = serializers.SerializerMethodField()
+    effective_is_completed = serializers.SerializerMethodField()
 
     class Meta:
         model = TempUseItem
@@ -218,9 +223,20 @@ class TempUseItemSerializer(serializers.ModelSerializer):
             'requester',
             'created_by_id',
             'is_completed',
+            'status',
+            'status_label',
+            'effective_is_completed',
             'created_at',
         )
-        read_only_fields = ('id', 'created_by_id', 'is_completed', 'created_at')
+        read_only_fields = (
+            'id',
+            'created_by_id',
+            'is_completed',
+            'status',
+            'status_label',
+            'effective_is_completed',
+            'created_at',
+        )
 
     def validate(self, attrs):
         start_time = attrs.get('start_time', getattr(self.instance, 'start_time', None))
@@ -284,3 +300,27 @@ class TempUseItemSerializer(serializers.ModelSerializer):
         d = self._effective_date(obj)
         wd = WEEKDAYS_KO[d.weekday()]
         return f'{d.year}년 {d.month}월 {d.day}일 ({wd})'
+
+    def _compute_effective_status(self, obj) -> tuple[str, str, bool]:
+        if obj.is_completed:
+            return ('COMPLETED', '사용 완료', True)
+        now = timezone.localtime(timezone.now(), KST)
+        d = self._effective_date(obj)
+        start_t = obj.start_time or time(0, 0)
+        end_t = obj.end_time or time(23, 59)
+        start_dt = datetime.combine(d, start_t, tzinfo=KST)
+        end_dt = datetime.combine(d, end_t, tzinfo=KST)
+        if end_dt <= now:
+            return ('COMPLETED', '사용 완료', True)
+        if start_dt <= now < end_dt:
+            return ('IN_PROGRESS', '사용 중', False)
+        return ('UPCOMING', '예정', False)
+
+    def get_status(self, obj) -> str:
+        return self._compute_effective_status(obj)[0]
+
+    def get_status_label(self, obj) -> str:
+        return self._compute_effective_status(obj)[1]
+
+    def get_effective_is_completed(self, obj) -> bool:
+        return self._compute_effective_status(obj)[2]
