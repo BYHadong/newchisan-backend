@@ -175,6 +175,7 @@ class GoodsItemSerializer(serializers.ModelSerializer):
                     actor_id,
                     old_ids,
                     new_ids,
+                    extra={'function_name': 'GoodsItemSerializer.update'},
                 )
         return item
 
@@ -276,7 +277,29 @@ class TempUseItemSerializer(serializers.ModelSerializer):
             detail = (validated_data.get('detail_purpose') or '').strip()
             if detail:
                 validated_data['title'] = detail[:22] + ('...' if len(detail) > 22 else '')
-        return super().update(instance, validated_data)
+        schedule_changed = any(
+            k in validated_data for k in ('use_date', 'start_time', 'end_time')
+        )
+        was_completed = instance.is_completed
+        item = super().update(instance, validated_data)
+        if was_completed and schedule_changed:
+            now = timezone.localtime(timezone.now(), KST)
+            d = self._effective_date(item)
+            end_t = item.end_time or time(23, 30)
+            end_dt = datetime.combine(d, end_t, tzinfo=KST)
+            if end_dt > now:
+                item.is_completed = False
+                item.save(update_fields=['is_completed'])
+                actor_id = getattr(getattr(self.context.get('request'), 'user', None), 'id', None)
+                logger.info(
+                    'Temp use completion reset reason=rescheduled_to_future id=%s actor_id=%s use_date=%s end_time=%s',
+                    item.id,
+                    actor_id,
+                    d,
+                    end_t,
+                    extra={'function_name': 'TempUseItemSerializer.update'},
+                )
+        return item
 
     def _effective_date(self, obj) -> date:
         if obj.use_date:
@@ -307,7 +330,7 @@ class TempUseItemSerializer(serializers.ModelSerializer):
         now = timezone.localtime(timezone.now(), KST)
         d = self._effective_date(obj)
         start_t = obj.start_time or time(0, 0)
-        end_t = obj.end_time or time(23, 59)
+        end_t = obj.end_time or time(23, 30)
         start_dt = datetime.combine(d, start_t, tzinfo=KST)
         end_dt = datetime.combine(d, end_t, tzinfo=KST)
         if end_dt <= now:

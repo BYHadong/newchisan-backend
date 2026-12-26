@@ -32,7 +32,12 @@ class SignupView(APIView):
         user = serializer.save()
         refresh = RefreshToken.for_user(user)
         user_data = UserSerializer(user).data
-        logger.info('User signed up id=%s role=%s', user.id, user.role)
+        logger.info(
+            'User signed up id=%s role=%s',
+            user.id,
+            user.role,
+            extra={'function_name': 'SignupView.post'},
+        )
         return Response(
             {
                 'id': user.id,
@@ -56,7 +61,11 @@ class LoginView(APIView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        logger.info('User logged in id=%s', serializer.validated_data['user']['id'])
+        logger.info(
+            'User logged in id=%s',
+            serializer.validated_data['user']['id'],
+            extra={'function_name': 'LoginView.post'},
+        )
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
@@ -93,6 +102,18 @@ class AdminUserRoleUpdateView(generics.UpdateAPIView):
     serializer_class = UserRoleUpdateSerializer
     queryset = User.objects.all()
     http_method_names = ['patch']
+
+    def perform_update(self, serializer):
+        old_role = serializer.instance.role
+        user = serializer.save()
+        logger.info(
+            'User role updated id=%s old_role=%s new_role=%s actor_id=%s',
+            user.id,
+            old_role,
+            user.role,
+            self.request.user.id,
+            extra={'function_name': 'AdminUserRoleUpdateView.perform_update'},
+        )
 
 
 class UserMentionListView(generics.ListAPIView):

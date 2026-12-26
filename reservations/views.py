@@ -34,11 +34,15 @@ def cleanup_past_event_invite_links(now=None) -> int:
     cutoff = now or timezone.now()
     deleted_count, _ = GuestInviteLink.objects.filter(reservation__end_at__lte=cutoff).delete()
     if deleted_count:
-        logger.info('Cleaned up past-event guest invite links count=%s', deleted_count)
+        logger.info(
+            'Cleaned up past-event guest invite links count=%s',
+            deleted_count,
+            extra={'function_name': 'cleanup_past_event_invite_links'},
+        )
     return deleted_count
 
 
-def _check_overlap(start_at, end_at, exclude_id=None):
+def _check_overlap(start_at, end_at, exclude_id=None, function_name='reservations._check_overlap'):
     qs = Reservation.objects.select_for_update().filter(
         status=Reservation.Status.CONFIRMED,
         start_at__lt=end_at,
@@ -47,6 +51,13 @@ def _check_overlap(start_at, end_at, exclude_id=None):
     if exclude_id is not None:
         qs = qs.exclude(pk=exclude_id)
     if qs.exists():
+        logger.warning(
+            'Reservation overlap rejected start_at=%s end_at=%s exclude_id=%s',
+            start_at.isoformat(),
+            end_at.isoformat(),
+            exclude_id,
+            extra={'function_name': function_name},
+        )
         raise ValidationError({'detail': '해당 시간대에 이미 확정된 예약이 존재합니다.'})
 
 
@@ -87,7 +98,7 @@ class ReservationListCreateView(generics.ListCreateAPIView):
         end_at = serializer.validated_data['end_at']
 
         with transaction.atomic():
-            _check_overlap(start_at, end_at)
+            _check_overlap(start_at, end_at, function_name='ReservationListCreateView.create')
             reservation = serializer.save(host=request.user)
             ReservationParticipant.objects.create(
                 reservation=reservation,
@@ -101,7 +112,12 @@ class ReservationListCreateView(generics.ListCreateAPIView):
             )
 
         out = ReservationSerializer(reservation)
-        logger.info('Reservation created id=%s host_id=%s', reservation.id, request.user.id)
+        logger.info(
+            'Reservation created id=%s host_id=%s',
+            reservation.id,
+            request.user.id,
+            extra={'function_name': 'ReservationListCreateView.create'},
+        )
         return Response(out.data, status=status.HTTP_201_CREATED)
 
 
@@ -134,10 +150,35 @@ class ReservationDetailView(generics.RetrieveUpdateDestroyAPIView):
 
         with transaction.atomic():
             if new_status == Reservation.Status.CONFIRMED:
-                _check_overlap(start_at, end_at, exclude_id=instance.pk)
+                _check_overlap(
+                    start_at,
+                    end_at,
+                    exclude_id=instance.pk,
+                    function_name='ReservationDetailView.update',
+                )
             reservation = serializer.save()
 
+        logger.info(
+            'Reservation updated id=%s user_id=%s status=%s is_recruitment_closed=%s',
+            reservation.id,
+            request.user.id,
+            reservation.status,
+            reservation.is_recruitment_closed,
+            extra={'function_name': 'ReservationDetailView.update'},
+        )
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        reservation_id = instance.id
+        instance.delete()
+        logger.info(
+            'Reservation deleted id=%s user_id=%s',
+            reservation_id,
+            request.user.id,
+            extra={'function_name': 'ReservationDetailView.destroy'},
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ReservationJoinView(APIView):
@@ -147,22 +188,47 @@ class ReservationJoinView(APIView):
 
     def post(self, request, pk):
         reservation = get_object_or_404(Reservation, pk=pk)
+        fn = {'function_name': 'ReservationJoinView.post'}
         if reservation.status != Reservation.Status.CONFIRMED:
+            logger.warning(
+                'Join rejected reason=not_confirmed reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '취소된 예약에는 참가할 수 없습니다.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if reservation.participants.filter(user=request.user).exists():
+            logger.warning(
+                'Join rejected reason=already_joined reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '이미 참가 중인 예약입니다.'},
                 status=status.HTTP_409_CONFLICT,
             )
         if reservation.is_recruitment_closed:
+            logger.warning(
+                'Join rejected reason=recruitment_closed reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '모집이 마감된 예약입니다.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if reservation.participants.count() >= reservation.max_participants:
+            logger.warning(
+                'Join rejected reason=capacity_full reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '모집 인원이 마감되었습니다.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -177,11 +243,22 @@ class ReservationJoinView(APIView):
                     is_host=False,
                 )
         except IntegrityError:
+            logger.warning(
+                'Join rejected reason=integrity_conflict reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '이미 참가 중인 예약입니다.'},
                 status=status.HTTP_409_CONFLICT,
             )
-        logger.info('User joined reservation id=%s user_id=%s', reservation.id, request.user.id)
+        logger.info(
+            'User joined reservation id=%s user_id=%s',
+            reservation.id,
+            request.user.id,
+            extra=fn,
+        )
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)
 
 
@@ -192,18 +269,37 @@ class ReservationLeaveView(APIView):
 
     def post(self, request, pk):
         reservation = get_object_or_404(Reservation, pk=pk)
+        fn = {'function_name': 'ReservationLeaveView.post'}
         participant = reservation.participants.filter(user=request.user).first()
         if not participant:
+            logger.warning(
+                'Leave rejected reason=not_participating reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '참가 중인 예약이 아닙니다.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if participant.is_host:
+            logger.warning(
+                'Leave rejected reason=host_cannot_leave reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '호스트는 예약에서 나갈 수 없습니다.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         participant.delete()
+        logger.info(
+            'User left reservation id=%s user_id=%s',
+            reservation.id,
+            request.user.id,
+            extra=fn,
+        )
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)
 
     def delete(self, request, pk):
@@ -218,7 +314,14 @@ class ReservationInviteCreateView(APIView):
     def post(self, request, pk):
         cleanup_past_event_invite_links()
         reservation = get_object_or_404(Reservation, pk=pk)
+        fn = {'function_name': 'ReservationInviteCreateView.post'}
         if reservation.end_at <= timezone.now():
+            logger.warning(
+                'Invite create rejected reason=event_ended reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '이미 종료된 모임의 초대 링크는 생성할 수 없습니다.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -228,6 +331,12 @@ class ReservationInviteCreateView(APIView):
             participant_type=ReservationParticipant.ParticipantType.MEMBER,
         ).exists()
         if request.user.role not in ('ADMIN', 'MEMBERSHIP') and not is_member_participant:
+            logger.warning(
+                'Invite create rejected reason=forbidden reservation_id=%s user_id=%s',
+                reservation.id,
+                request.user.id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '초대 링크를 생성할 권한이 없습니다.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -236,6 +345,13 @@ class ReservationInviteCreateView(APIView):
         expires_in = str(request.data.get('expires_in') or DEFAULT_EXPIRES_IN)
         delta = EXPIRY_OPTIONS.get(expires_in)
         if delta is None:
+            logger.warning(
+                'Invite create rejected reason=invalid_expiry reservation_id=%s user_id=%s expires_in=%s',
+                reservation.id,
+                request.user.id,
+                expires_in,
+                extra=fn,
+            )
             return Response(
                 {'detail': '만료 기간은 5m, 30m, 1h, 7d, 30d 중에서 선택해주세요.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -251,6 +367,7 @@ class ReservationInviteCreateView(APIView):
             reservation.id,
             request.user.id,
             expires_in,
+            extra=fn,
         )
         return Response(
             {
@@ -339,18 +456,34 @@ class InviteJoinView(APIView):
     def post(self, request, token):
         cleanup_past_event_invite_links()
         link = _get_invite_link(token)
+        fn = {'function_name': 'InviteJoinView.post'}
         if _is_expired(link):
+            logger.warning(
+                'Guest join rejected reason=link_expired reservation_id=%s',
+                link.reservation_id,
+                extra=fn,
+            )
             return _expired_response()
         nickname = (
             request.data.get('nickname') or request.data.get('guest_nickname') or ''
         ).strip()
         pin = str(request.data.get('pin') or '').strip()
         if not nickname:
+            logger.warning(
+                'Guest join rejected reason=missing_nickname reservation_id=%s',
+                link.reservation_id,
+                extra=fn,
+            )
             return Response(
                 {'detail': '닉네임을 입력해주세요.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         if not (len(pin) == 4 and pin.isdigit() and pin.isascii()):
+            logger.warning(
+                'Guest join rejected reason=invalid_pin_format reservation_id=%s',
+                link.reservation_id,
+                extra=fn,
+            )
             return Response(
                 {'detail': 'PIN은 숫자 4자리로 입력해주세요.'},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -359,16 +492,31 @@ class InviteJoinView(APIView):
         with transaction.atomic():
             reservation = Reservation.objects.select_for_update().get(pk=link.reservation_id)
             if reservation.status != Reservation.Status.CONFIRMED:
+                logger.warning(
+                    'Guest join rejected reason=not_confirmed reservation_id=%s',
+                    reservation.id,
+                    extra=fn,
+                )
                 return Response(
                     {'detail': '취소된 예약에는 참가할 수 없습니다.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if reservation.is_recruitment_closed:
+                logger.warning(
+                    'Guest join rejected reason=recruitment_closed reservation_id=%s',
+                    reservation.id,
+                    extra=fn,
+                )
                 return Response(
                     {'detail': '모집이 마감된 예약입니다.'},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if reservation.participants.count() >= reservation.max_participants:
+                logger.warning(
+                    'Guest join rejected reason=capacity_full reservation_id=%s',
+                    reservation.id,
+                    extra=fn,
+                )
                 return Response(
                     {'detail': '모집 인원이 마감되었습니다.'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -378,6 +526,11 @@ class InviteJoinView(APIView):
                 for p in reservation.participants.select_related('user')
             )
             if taken:
+                logger.warning(
+                    'Guest join rejected reason=duplicate_nickname reservation_id=%s',
+                    reservation.id,
+                    extra=fn,
+                )
                 return Response(
                     {'detail': '이미 사용 중인 닉네임입니다.'},
                     status=status.HTTP_400_BAD_REQUEST,
@@ -390,7 +543,10 @@ class InviteJoinView(APIView):
                 invited_by=link.created_by,
             )
         logger.info(
-            'Guest registered reservation_id=%s participant_id=%s', reservation.id, participant.id
+            'Guest registered reservation_id=%s participant_id=%s',
+            reservation.id,
+            participant.id,
+            extra=fn,
         )
         return Response(
             {
@@ -428,13 +584,21 @@ class InviteCancelView(APIView):
             or not participant.guest_pin_hash
             or not check_password(pin, participant.guest_pin_hash)
         ):
-            logger.warning('Guest cancel rejected reservation_id=%s', reservation.id)
+            logger.warning(
+                'Guest cancel rejected reason=invalid_credentials reservation_id=%s',
+                reservation.id,
+                extra={'function_name': 'InviteCancelView.post'},
+            )
             return Response(
                 {'detail': INVALID_CREDENTIALS_DETAIL},
                 status=status.HTTP_403_FORBIDDEN,
             )
         participant.delete()
-        logger.info('Guest cancelled reservation_id=%s', reservation.id)
+        logger.info(
+            'Guest cancelled reservation_id=%s',
+            reservation.id,
+            extra={'function_name': 'InviteCancelView.post'},
+        )
         return Response(
             {
                 'detail': '등록이 취소되었습니다.',
@@ -461,6 +625,13 @@ class ReservationParticipantDeleteView(APIView):
             or participant.invited_by_id == user.id
         )
         if not allowed or participant.is_host:
+            logger.warning(
+                'Participant remove rejected reason=forbidden reservation_id=%s participant_id=%s by=%s',
+                reservation.id,
+                participant_id,
+                user.id,
+                extra={'function_name': 'ReservationParticipantDeleteView.delete'},
+            )
             return Response(
                 {'detail': '참가자를 삭제할 권한이 없습니다.'},
                 status=status.HTTP_403_FORBIDDEN,
@@ -471,5 +642,6 @@ class ReservationParticipantDeleteView(APIView):
             reservation.id,
             participant_id,
             user.id,
+            extra={'function_name': 'ReservationParticipantDeleteView.delete'},
         )
         return Response(ReservationSerializer(reservation).data, status=status.HTTP_200_OK)

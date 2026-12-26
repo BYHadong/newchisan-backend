@@ -100,3 +100,36 @@ class AccountsAPITestCase(APITestCase):
         id_res = self.client.get(reverse('user-mentions'), {'q': f'#{self.general.id}'})
         self.assertEqual(id_res.status_code, status.HTTP_200_OK)
         self.assertTrue(any(row['id'] == self.general.id for row in id_res.data))
+
+    def test_explicit_function_names_in_accounts_logs(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from zoneinfo import ZoneInfo
+        from django.test import override_settings
+        from django.utils import timezone
+
+        kst = ZoneInfo('Asia/Seoul')
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(LOG_DIR=tmp_dir):
+                self.client.post(
+                    reverse('auth-signup'),
+                    {'email': 'loguser@example.com', 'nickname': '로그유저', 'password': 'password123!'},
+                    format='json',
+                )
+                self.client.post(
+                    reverse('auth-login'),
+                    {'email': 'loguser@example.com', 'password': 'password123!'},
+                    format='json',
+                )
+                self.client.force_authenticate(user=self.admin)
+                self.client.patch(
+                    reverse('admin-user-role', kwargs={'pk': self.general.id}),
+                    {'role': 'MEMBERSHIP'},
+                    format='json',
+                )
+                today_str = timezone.localtime(timezone.now(), kst).strftime('%Y_%m_%d')
+                info_text = (Path(tmp_dir) / f'{today_str}_info.log').read_text(encoding='utf-8')
+                self.assertIn('"SignupView.post"', info_text)
+                self.assertIn('"LoginView.post"', info_text)
+                self.assertIn('"AdminUserRoleUpdateView.perform_update"', info_text)
+                self.assertNotIn('password123!', info_text)

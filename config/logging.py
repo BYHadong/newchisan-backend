@@ -19,7 +19,7 @@ LOG_LINE_REGEX = re.compile(
     r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{4} >> "[^"]+" >> ".*"$'
 )
 _LOG_FILENAME_DATE_RE = re.compile(
-    r'^(\d{4})_(\d{2})_(\d{2})_(?:info|warning|error)(?:_\d+)?\.log$'
+    r'^(\d{4})[_-](\d{2})[_-](\d{2})_(?:info|warning|error)(?:_\d+)?\.log$'
 )
 
 _BEARER_RE = re.compile(
@@ -30,11 +30,16 @@ _RAW_JWT_RE = re.compile(
     r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b'
 )
 _SENSITIVE_KEY_PATTERN = (
-    r'(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|'
-    r'refresh[_-]?token|auth[_-]?token|token|authorization|pin)'
+    r'(?:password|passwd|pwd|client[_-]?secret|secret|api[_-]?key|access[_-]?token|'
+    r'refresh[_-]?token|auth[_-]?token|invite[_-]?token|token|authorization|'
+    r'guest[_-]?pin[_-]?hash|guest[_-]?pin|pin)'
 )
 _QUOTED_KV_RE = re.compile(
     rf'(["\']?{_SENSITIVE_KEY_PATTERN}["\']?\s*[:=]\s*)(["\'])([^"\']*)\2',
+    flags=re.IGNORECASE,
+)
+_COLON_UNQUOTED_KV_RE = re.compile(
+    rf'(["\']?{_SENSITIVE_KEY_PATTERN}["\']?\s*:\s*)(?!\[REDACTED\]|Bearer\b|JWT\b|ErrorDetail\(|None\b|null\b|true\b|false\b|[\[\{{])([^\s,;&"\')\]}}]+)',
     flags=re.IGNORECASE,
 )
 _UNQUOTED_KV_RE = re.compile(
@@ -80,10 +85,11 @@ def escape_log_field(value: str) -> str:
 
 
 def redact_sensitive_data(text: str) -> str:
-    """Scrub tokens, JWTs, passwords, API keys, secrets, and PINs before writing logs."""
+    """Scrub tokens, JWTs, passwords, API keys, secrets, query params, and PINs before writing logs."""
     scrubbed = _BEARER_RE.sub(r'\1 [REDACTED]', str(text))
     scrubbed = _RAW_JWT_RE.sub('[REDACTED_JWT]', scrubbed)
     scrubbed = _QUOTED_KV_RE.sub(r'\1\2[REDACTED]\2', scrubbed)
+    scrubbed = _COLON_UNQUOTED_KV_RE.sub(r'\1[REDACTED]', scrubbed)
     scrubbed = _UNQUOTED_KV_RE.sub(r'\1=[REDACTED]', scrubbed)
     return scrubbed
 
@@ -186,7 +192,7 @@ class StructuredFileLogger:
     def _prune_expired_files(self, current_day: date) -> None:
         if not self._retention_days or self._retention_days <= 0:
             return
-        for path in self._log_dir.glob('*_*.log'):
+        for path in self._log_dir.glob('*.log'):
             match = _LOG_FILENAME_DATE_RE.match(path.name)
             if not match:
                 continue

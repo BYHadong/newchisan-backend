@@ -562,3 +562,64 @@ class CommunityAPITestCase(APITestCase):
         self.assertEqual(patched.data['status'], 'COMPLETED')
         self.assertEqual(patched.data['status_label'], '사용 완료')
         self.assertTrue(patched.data['effective_is_completed'])
+
+        # Editing a completed item to a future date resets is_completed to False and returns UPCOMING
+        reopened = self.client.patch(
+            reverse('temp-use-detail', kwargs={'pk': manual_done_future.id}),
+            {'use_date': (future_day + timedelta(days=1)).isoformat()},
+            format='json',
+        )
+        self.assertEqual(reopened.status_code, status.HTTP_200_OK)
+        self.assertFalse(reopened.data['is_completed'])
+        self.assertEqual(reopened.data['status'], 'UPCOMING')
+        self.assertEqual(reopened.data['status_label'], '예정')
+        self.assertFalse(reopened.data['effective_is_completed'])
+
+    @override_settings(GCS_BUCKET_NAME='')
+    def test_image_upload_logging_and_zero_byte_rejection(self):
+        from unittest.mock import patch
+
+        self.client.force_authenticate(user=self.user)
+        url = reverse('upload-image')
+
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(LOG_DIR=tmp_dir):
+                # Missing file -> 400 + warning
+                missing_res = self.client.post(url, {}, format='multipart')
+                self.assertEqual(missing_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # 0-byte file -> 400 + warning
+                empty = SimpleUploadedFile('empty.png', b'', content_type='image/png')
+                empty_res = self.client.post(url, {'file': empty}, format='multipart')
+                self.assertEqual(empty_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # Invalid image -> 400 + warning
+                bad = SimpleUploadedFile('bad.png', b'not-an-image', content_type='image/png')
+                bad_res = self.client.post(url, {'file': bad}, format='multipart')
+                self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+                # Valid image -> 201 + info with elapsed_ms
+                buf = BytesIO()
+                Image.new('RGB', (32, 32), color=(10, 200, 100)).save(buf, format='PNG')
+                ok = SimpleUploadedFile('ok.png', buf.getvalue(), content_type='image/png')
+                ok_res = self.client.post(url, {'file': ok}, format='multipart')
+                self.assertEqual(ok_res.status_code, status.HTTP_201_CREATED)
+
+                # Storage failure -> 500 + error
+                buf2 = BytesIO()
+                Image.new('RGB', (32, 32), color=(200, 10, 100)).save(buf2, format='PNG')
+                ok2 = SimpleUploadedFile('ok2.png', buf2.getvalue(), content_type='image/png')
+                with patch('pathlib.Path.write_bytes', side_effect=OSError('disk full')):
+                    fail_res = self.client.post(url, {'file': ok2}, format='multipart')
+                self.assertEqual(fail_res.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y_%m_%d')
+                warn_lines = (Path(tmp_dir) / f'{today_str}_warning.log').read_text(encoding='utf-8').splitlines()
+                info_lines = (Path(tmp_dir) / f'{today_str}_info.log').read_text(encoding='utf-8').splitlines()
+                err_lines = (Path(tmp_dir) / f'{today_str}_error.log').read_text(encoding='utf-8').splitlines()
+
+                self.assertTrue(any('"ImageUploadView.post"' in l and 'reason=missing_file' in l for l in warn_lines))
+                self.assertTrue(any('"ImageUploadView.post"' in l and 'reason=empty_file' in l for l in warn_lines))
+                self.assertTrue(any('"ImageUploadView.post"' in l and 'reason=invalid_image' in l for l in warn_lines))
+                self.assertTrue(any('"ImageUploadView.post"' in l and 'elapsed_ms=' in l for l in info_lines))
+                self.assertTrue(any('"ImageUploadView.post"' in l and 'storage failure' in l for l in err_lines))

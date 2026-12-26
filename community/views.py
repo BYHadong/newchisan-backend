@@ -45,6 +45,7 @@ class GoodsListCreateView(generics.ListCreateAPIView):
             item.id,
             self.request.user.id,
             item.receiver_user_id,
+            extra={'function_name': 'GoodsListCreateView.perform_create'},
         )
 
 
@@ -64,7 +65,12 @@ class GoodsDetailView(generics.RetrieveUpdateDestroyAPIView):
         user = self.request.user
         if user.role == User.Role.ADMIN or item.created_by_id == user.id:
             return None
-        logger.warning('Unauthorized goods edit goods_id=%s user_id=%s', item.id, user.id)
+        logger.warning(
+            'Unauthorized goods edit goods_id=%s user_id=%s',
+            item.id,
+            user.id,
+            extra={'function_name': 'GoodsDetailView._check_author'},
+        )
         return Response(
             {'detail': '등록자만 수정/삭제할 수 있습니다.'},
             status=status.HTTP_403_FORBIDDEN,
@@ -76,7 +82,12 @@ class GoodsDetailView(generics.RetrieveUpdateDestroyAPIView):
             return denied
         kwargs['partial'] = True
         response = super().update(request, *args, **kwargs)
-        logger.info('Goods item updated id=%s user_id=%s', kwargs.get('pk'), request.user.id)
+        logger.info(
+            'Goods item updated id=%s user_id=%s',
+            kwargs.get('pk'),
+            request.user.id,
+            extra={'function_name': 'GoodsDetailView.update'},
+        )
         return response
 
     def destroy(self, request, *args, **kwargs):
@@ -86,7 +97,12 @@ class GoodsDetailView(generics.RetrieveUpdateDestroyAPIView):
             return denied
         item_id = item.id
         item.delete()
-        logger.info('Goods item deleted id=%s user_id=%s', item_id, request.user.id)
+        logger.info(
+            'Goods item deleted id=%s user_id=%s',
+            item_id,
+            request.user.id,
+            extra={'function_name': 'GoodsDetailView.destroy'},
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -112,6 +128,7 @@ class GoodsVerifyView(APIView):
                 item.id,
                 user.id,
                 item.receiver_user_id,
+                extra={'function_name': 'GoodsVerifyView.post'},
             )
             return Response(
                 {'detail': '지정된 수령자만 수령 확인을 할 수 있습니다.'},
@@ -127,7 +144,12 @@ class GoodsVerifyView(APIView):
             item.verification_photo_asset = str(verification_photo)
             update_fields.append('verification_photo_asset')
         item.save(update_fields=update_fields)
-        logger.info('Goods item verified id=%s verified_by=%s', item.id, user.id)
+        logger.info(
+            'Goods item verified id=%s verified_by=%s',
+            item.id,
+            user.id,
+            extra={'function_name': 'GoodsVerifyView.post'},
+        )
         return Response(GoodsItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def patch(self, request, pk):
@@ -170,6 +192,7 @@ class TempUseListCreateView(generics.ListCreateAPIView):
             item.use_date,
             item.start_time,
             item.end_time,
+            extra={'function_name': 'TempUseListCreateView.perform_create'},
         )
 
 
@@ -198,7 +221,12 @@ class TempUseDetailView(generics.RetrieveUpdateDestroyAPIView):
         )
         if is_allowed:
             return None
-        logger.warning('Unauthorized temp use edit temp_use_id=%s user_id=%s', item.id, user.id)
+        logger.warning(
+            'Unauthorized temp use edit temp_use_id=%s user_id=%s',
+            item.id,
+            user.id,
+            extra={'function_name': 'TempUseDetailView._check_author'},
+        )
         return Response(
             {'detail': '등록자만 수정/삭제할 수 있습니다.'},
             status=status.HTTP_403_FORBIDDEN,
@@ -211,7 +239,12 @@ class TempUseDetailView(generics.RetrieveUpdateDestroyAPIView):
             return denied
         kwargs['partial'] = True
         response = super().update(request, *args, **kwargs)
-        logger.info('Temp use item updated id=%s user_id=%s', item.id, request.user.id)
+        logger.info(
+            'Temp use item updated id=%s user_id=%s',
+            item.id,
+            request.user.id,
+            extra={'function_name': 'TempUseDetailView.update'},
+        )
         return response
 
     def destroy(self, request, *args, **kwargs):
@@ -221,7 +254,12 @@ class TempUseDetailView(generics.RetrieveUpdateDestroyAPIView):
             return denied
         item_id = item.id
         item.delete()
-        logger.info('Temp use item deleted id=%s user_id=%s', item_id, request.user.id)
+        logger.info(
+            'Temp use item deleted id=%s user_id=%s',
+            item_id,
+            request.user.id,
+            extra={'function_name': 'TempUseDetailView.destroy'},
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -234,7 +272,12 @@ class TempUseCompleteView(APIView):
         item = get_object_or_404(TempUseItem, pk=pk)
         item.is_completed = True
         item.save(update_fields=['is_completed'])
-        logger.info('Temp use item completed id=%s user_id=%s', item.id, request.user.id)
+        logger.info(
+            'Temp use item completed id=%s user_id=%s',
+            item.id,
+            request.user.id,
+            extra={'function_name': 'TempUseCompleteView.post'},
+        )
         return Response(TempUseItemSerializer(item).data, status=status.HTTP_200_OK)
 
     def patch(self, request, pk):

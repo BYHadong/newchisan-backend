@@ -507,3 +507,52 @@ class ReservationsAPITestCase(APITestCase):
         )
         self.assertEqual(detail_res.status_code, status.HTTP_200_OK)
         self.assertEqual(detail_res.data['notice'], '음료는 각자 지참해주세요.')
+
+    def test_explicit_function_name_warning_logs_and_no_raw_pin_leak(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from django.test import override_settings
+
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(LOG_DIR=tmp_dir):
+                # 1. Overlap warning
+                self.client.force_authenticate(user=self.member)
+                self.client.post(
+                    reverse('reservation-list-create'),
+                    {
+                        'title': '겹치는 모임',
+                        'start_at': self.base_start.isoformat(),
+                        'end_at': self.base_end.isoformat(),
+                    },
+                    format='json',
+                )
+                # 2. Host leave warning
+                self.client.post(reverse('reservation-leave', kwargs={'pk': self.reservation.id}))
+                # 3. Closed recruitment join warning
+                self.reservation.is_recruitment_closed = True
+                self.reservation.save(update_fields=['is_recruitment_closed'])
+                self.client.force_authenticate(user=self.general)
+                self.client.post(reverse('reservation-join', kwargs={'pk': self.reservation.id}))
+                # 4. Invalid PIN format warning (must NOT leak raw PIN)
+                self.client.credentials()
+                self.client.post(
+                    reverse('invite-join', kwargs={'token': self.invite_link.token}),
+                    {'nickname': '테스터', 'pin': '99999'},
+                    format='json',
+                )
+                # 5. Invalid cancel credentials warning (must NOT leak raw PIN)
+                self.client.post(
+                    reverse('invite-cancel', kwargs={'token': self.invite_link.token}),
+                    {'nickname': '없는게스트', 'pin': '7777'},
+                    format='json',
+                )
+
+                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y_%m_%d')
+                warn_text = (Path(tmp_dir) / f'{today_str}_warning.log').read_text(encoding='utf-8')
+                self.assertIn('"ReservationListCreateView.create"', warn_text)
+                self.assertIn('"ReservationLeaveView.post"', warn_text)
+                self.assertIn('"ReservationJoinView.post"', warn_text)
+                self.assertIn('"InviteJoinView.post"', warn_text)
+                self.assertIn('"InviteCancelView.post"', warn_text)
+                self.assertNotIn('99999', warn_text)
+                self.assertNotIn('7777', warn_text)

@@ -217,6 +217,79 @@ class StructuredFileLoggerVerificationTests(SimpleTestCase):
             self.assertRegex(err_text, LOG_LINE_REGEX)
             self.assertIn('"System.halt"', err_text)
 
+    def test_query_string_dict_pin_and_legacy_hyphen_pruning(self):
+        day_now = [datetime(2026, 12, 24, 12, 0, 0, 0)]
+        with TemporaryDirectory() as tmp_dir:
+            # Seed legacy hyphenated log files older than retention window
+            legacy_info = Path(tmp_dir) / '2026-12-10_info.log'
+            legacy_warn = Path(tmp_dir) / '2026-12-10_warning.log'
+            recent_legacy = Path(tmp_dir) / '2026-12-23_info.log'
+            legacy_info.write_text('old\n', encoding='utf-8')
+            legacy_warn.write_text('old warn\n', encoding='utf-8')
+            recent_legacy.write_text('recent\n', encoding='utf-8')
+
+            slogger = StructuredFileLogger(
+                tmp_dir,
+                clock=lambda: day_now[0],
+                retention_days=7,
+            )
+            slogger.warning(
+                'AuthAudit.inspect',
+                'GET /invite?token=abc999&pin=5678&password=pw!1&secret=shh '
+                'payload={"pin": 1234, "password": "hidden"} '
+                "alt={'pin': '4321'} raw=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureXYZ",
+            )
+
+            self.assertFalse(legacy_info.exists())
+            self.assertFalse(legacy_warn.exists())
+            self.assertTrue(recent_legacy.exists())
+
+            warn_text = (Path(tmp_dir) / '2026_12_24_warning.log').read_text(encoding='utf-8')
+            for leaked in ('abc999', '5678', 'pw!1', 'shh', '1234', 'hidden', '4321', 'signatureXYZ'):
+                self.assertNotIn(leaked, warn_text)
+            self.assertIn('[REDACTED]', warn_text)
+            self.assertIn('[REDACTED_JWT]', warn_text)
+            self.assertRegex(warn_text.strip(), LOG_LINE_REGEX)
+
+
+class CustomExceptionHandlerTests(SimpleTestCase):
+    def test_handled_4xx_logs_warning_and_unhandled_logs_error(self):
+        from types import SimpleNamespace
+        from rest_framework.exceptions import PermissionDenied, ValidationError
+        from .exceptions import custom_exception_handler
+
+        class DummyView:
+            pass
+
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(LOG_DIR=tmp_dir):
+                req = SimpleNamespace(
+                    method='POST',
+                    path='/api/test/',
+                    user=SimpleNamespace(id=7),
+                )
+                ctx = {'view': DummyView(), 'request': req}
+
+                resp_400 = custom_exception_handler(ValidationError({'pin': 'bad pin'}), ctx)
+                self.assertEqual(resp_400.status_code, 400)
+                resp_403 = custom_exception_handler(PermissionDenied('nope'), ctx)
+                self.assertEqual(resp_403.status_code, 403)
+                resp_none = custom_exception_handler(RuntimeError('boom'), ctx)
+                self.assertIsNone(resp_none)
+
+                warn_files = list(Path(tmp_dir).glob('*_warning.log'))
+                err_files = list(Path(tmp_dir).glob('*_error.log'))
+                self.assertEqual(len(warn_files), 1)
+                self.assertEqual(len(err_files), 1)
+
+                warn_lines = warn_files[0].read_text(encoding='utf-8').splitlines()
+                err_lines = err_files[0].read_text(encoding='utf-8').splitlines()
+                self.assertTrue(any('"DummyView.post"' in l and 'status=400' in l for l in warn_lines))
+                self.assertTrue(any('"DummyView.post"' in l and 'status=403' in l for l in warn_lines))
+                self.assertTrue(any('"DummyView.post"' in l and 'RuntimeError' in l for l in err_lines))
+                for line in warn_lines + err_lines:
+                    self.assertRegex(line, LOG_LINE_REGEX)
+
 
 class RequestLoggingMiddlewareTests(TestCase):
     def test_middleware_logs_explicit_function_name_and_elapsed_ms(self):
