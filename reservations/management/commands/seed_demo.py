@@ -5,7 +5,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from accounts.models import User
-from community.models import GoodsItem, TempUseItem
+from community.models import GoodsItem, Notice, TempUseItem
 from reservations.models import GuestInviteLink, Reservation, ReservationParticipant
 
 KST = ZoneInfo('Asia/Seoul')
@@ -209,6 +209,39 @@ class Command(BaseCommand):
                     'is_completed': is_completed,
                     'created_by': users['jimin@example.com'],
                 },
+            )
+
+        # 3 Sample Notices
+        notices_spec = [
+            {
+                'title': '[필독] 파티룸 예약 및 취소 안내',
+                'content': '예약은 현재 시각 이후 날짜만 생성할 수 있으며, 시간대가 겹치는 중복 예약은 자동으로 차단됩니다.\n\n모임 종료 전까지 게스트 초대 링크로 비회원 친구도 초대할 수 있습니다.',
+                'category': Notice.Category.RESERVATION,
+                'is_pinned': True,
+                'photo_assets': [],
+                'author': users['jimin@example.com'],
+            },
+            {
+                'title': '파티룸 이용 수칙 및 퇴실 정리 안내',
+                'content': '1. 이용 후 쓰레기는 분리수거함에 정리해주세요.\n2. 냉난방기 및 조명 전원을 반드시 꺼주세요.\n3. 실내 흡연 및 과도한 소음은 삼가주세요.',
+                'category': Notice.Category.RULES,
+                'is_pinned': False,
+                'photo_assets': [],
+                'author': users['jimin@example.com'],
+            },
+            {
+                'title': '빔프로젝터 및 음향 장비 사용 안내',
+                'content': '빔프로젝터 HDMI 케이블은 거실 서랍에 비치되어 있습니다.\n사용 후 리모컨과 케이블을 원위치에 보관해주세요.',
+                'category': Notice.Category.FACILITY,
+                'is_pinned': False,
+                'photo_assets': [],
+                'author': users['jimin@example.com'],
+            },
+        ]
+        for nspec in notices_spec:
+            Notice.objects.get_or_create(
+                title=nspec['title'],
+                defaults=nspec,
             )
 
         self.stdout.write(self.style.SUCCESS('Seeded demo data successfully.'))

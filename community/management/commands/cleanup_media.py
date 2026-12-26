@@ -4,7 +4,7 @@ import logging
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from community.models import GoodsItem
+from community.models import GoodsItem, Notice
 from community.storage import (
     delete_media_by_key,
     delete_media_by_url,
@@ -30,6 +30,11 @@ def collect_referenced_keys() -> set[str]:
         _, key = extract_object_key_from_url(res.image_asset)
         if key:
             referenced.add(key)
+    for notice in Notice.objects.only('photo_assets'):
+        for url in (notice.photo_assets or []):
+            _, key = extract_object_key_from_url(url)
+            if key:
+                referenced.add(key)
     return referenced
 
 

@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from accounts.models import User
 
-from .models import GoodsItem, TempUseItem
+from .models import GoodsItem, Notice, TempUseItem
 
 logger = logging.getLogger('community')
 
@@ -358,3 +358,63 @@ class TempUseItemSerializer(serializers.ModelSerializer):
 
     def get_effective_is_completed(self, obj) -> bool:
         return self._compute_effective_status(obj)[2]
+
+
+class NoticeSerializer(serializers.ModelSerializer):
+    """Serializer for party room Notice items."""
+
+    category_label = serializers.CharField(source='get_category_display', read_only=True)
+    author_id = serializers.IntegerField(source='author.id', read_only=True, allow_null=True)
+    author_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notice
+        fields = (
+            'id',
+            'title',
+            'content',
+            'category',
+            'category_label',
+            'is_pinned',
+            'photo_assets',
+            'author_id',
+            'author_name',
+            'created_at',
+            'updated_at',
+        )
+        read_only_fields = (
+            'id',
+            'category_label',
+            'author_id',
+            'author_name',
+            'created_at',
+            'updated_at',
+        )
+
+    def _clean_text(self, value: str) -> str:
+        return value.replace('\u200b', '').replace('\u200c', '').replace('\u200d', '').strip()
+
+    def validate_title(self, value: str) -> str:
+        cleaned = self._clean_text(value)
+        if not cleaned:
+            raise serializers.ValidationError('제목을 입력해주세요.')
+        return cleaned
+
+    def validate_content(self, value: str) -> str:
+        cleaned = self._clean_text(value)
+        if not cleaned:
+            raise serializers.ValidationError('내용을 입력해주세요.')
+        return value.strip()
+
+    def validate_photo_assets(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError('첨부 이미지는 목록 형식이어야 합니다.')
+        cleaned = [str(item).strip() for item in value if str(item).strip()]
+        if len(cleaned) > 5:
+            raise serializers.ValidationError('공지 첨부 이미지는 최대 5장까지 등록할 수 있습니다.')
+        return cleaned
+
+    def get_author_name(self, obj) -> str:
+        if obj.author_id and obj.author and obj.author.nickname:
+            return obj.author.nickname
+        return '운영자'

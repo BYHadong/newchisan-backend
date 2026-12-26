@@ -5,6 +5,8 @@ from .views import (
     GoodsDetailView,
     GoodsListCreateView,
     GoodsVerifyView,
+    NoticeDetailView,
+    NoticeListCreateView,
     TempUseCompleteView,
     TempUseDetailView,
     TempUseListCreateView,
@@ -17,5 +19,7 @@ urlpatterns = [
     path('temp-uses/', TempUseListCreateView.as_view(), name='temp-use-list-create'),
     path('temp-uses/<int:pk>/', TempUseDetailView.as_view(), name='temp-use-detail'),
     path('temp-uses/<int:pk>/complete/', TempUseCompleteView.as_view(), name='temp-use-complete'),
+    path('notices/', NoticeListCreateView.as_view(), name='notice-list-create'),
+    path('notices/<int:pk>/', NoticeDetailView.as_view(), name='notice-detail'),
     path('uploads/image/', ImageUploadView.as_view(), name='upload-image'),
 ]

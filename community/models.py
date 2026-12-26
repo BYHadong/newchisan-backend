@@ -81,3 +81,38 @@ class TempUseItem(models.Model):
 
     def __str__(self):
         return f'{self.title} ({self.user_name})'
+
+
+class Notice(models.Model):
+    """Party room notice managed by ADMIN users."""
+
+    class Category(models.TextChoices):
+        RESERVATION = 'RESERVATION', '예약 안내'
+        RULES = 'RULES', '이용 수칙'
+        FACILITY = 'FACILITY', '시설/장비'
+        GENERAL = 'GENERAL', '일반 공지'
+
+    title = models.CharField(max_length=160)
+    content = models.TextField()
+    category = models.CharField(
+        max_length=20,
+        choices=Category.choices,
+        default=Category.GENERAL,
+    )
+    is_pinned = models.BooleanField(default=False)
+    photo_assets = models.JSONField(default=list, blank=True)
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='authored_notices',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-is_pinned', '-created_at', '-id']
+
+    def __str__(self):
+        return self.title

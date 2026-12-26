@@ -17,7 +17,7 @@ from rest_framework.test import APITestCase
 
 from accounts.models import User
 
-from .models import GoodsItem, TempUseItem
+from .models import GoodsItem, Notice, TempUseItem
 
 KST = ZoneInfo('Asia/Seoul')
 
@@ -789,3 +789,181 @@ class CommunityAPITestCase(APITestCase):
                 self.assertEqual(call_kwargs['Bucket'], 'newchisan-media')
                 self.assertIn('GET', call_kwargs['CORSConfiguration']['CORSRules'][0]['AllowedMethods'])
                 self.assertIn('Configured CORS on R2 bucket=newchisan-media', out.getvalue())
+
+    def test_notice_crud_permissions_and_structured_logging(self):
+        from config.logging import LOG_LINE_REGEX
+
+        member = User.objects.create_user(
+            email='member@example.com',
+            nickname='하늘멤버',
+            password='password123!',
+            role=User.Role.MEMBERSHIP,
+        )
+        list_url = reverse('notice-list-create')
+
+        with TemporaryDirectory() as tmp_dir, TemporaryDirectory() as tmp_media:
+            with override_settings(
+                LOG_DIR=tmp_dir,
+                MEDIA_ROOT=tmp_media,
+                MEDIA_URL='/media/',
+                R2_BUCKET_NAME='',
+                GCS_BUCKET_NAME='',
+            ):
+                today_str = timezone.localtime(timezone.now(), KST).strftime('%Y_%m_%d')
+                info_path = Path(tmp_dir) / f'{today_str}_info.log'
+                warn_path = Path(tmp_dir) / f'{today_str}_warning.log'
+
+                # Anonymous can list/read, cannot write (401)
+                self.client.credentials()
+                self.assertEqual(self.client.get(list_url).status_code, status.HTTP_200_OK)
+                self.assertFalse(warn_path.exists())
+                self.assertEqual(
+                    self.client.post(
+                        list_url, {'title': '익명 공지', 'content': '차단'}, format='json'
+                    ).status_code,
+                    status.HTTP_401_UNAUTHORIZED,
+                )
+
+                # GENERAL & MEMBERSHIP rejected with 403 + warning log
+                for actor in (self.user, member):
+                    self.client.force_authenticate(user=actor)
+                    denied = self.client.post(
+                        list_url,
+                        {'title': '권한 없음', 'content': '내용'},
+                        format='json',
+                    )
+                    self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+                self.assertTrue(warn_path.exists())
+                warn_lines = warn_path.read_text(encoding='utf-8').splitlines()
+                self.assertTrue(
+                    any('Unauthorized notice write' in l and '"NoticeListCreateView.check_permissions"' in l for l in warn_lines)
+                )
+                for line in warn_lines:
+                    self.assertRegex(line, LOG_LINE_REGEX)
+
+                # ADMIN creates notice with whitespace validation check
+                self.client.force_authenticate(user=self.admin)
+                self.assertEqual(
+                    self.client.post(
+                        list_url, {'title': '   \u200b  ', 'content': '정상'}, format='json'
+                    ).status_code,
+                    status.HTTP_400_BAD_REQUEST,
+                )
+                self.assertEqual(
+                    self.client.post(
+                        list_url, {'title': '정상', 'content': '   \u200b  '}, format='json'
+                    ).status_code,
+                    status.HTTP_400_BAD_REQUEST,
+                )
+
+                p1 = Path(tmp_media) / 'uploads' / '2026' / '12' / 'notice1.webp'
+                p2 = Path(tmp_media) / 'uploads' / '2026' / '12' / 'notice2.webp'
+                p1.parent.mkdir(parents=True, exist_ok=True)
+                p1.write_bytes(b'n1')
+                p2.write_bytes(b'n2')
+
+                created = self.client.post(
+                    list_url,
+                    {
+                        'title': '시설 점검 안내',
+                        'content': '에어컨 필터 청소 예정입니다.',
+                        'category': Notice.Category.FACILITY,
+                        'is_pinned': True,
+                        'photo_assets': ['http://testserver/media/uploads/2026/12/notice1.webp'],
+                    },
+                    format='json',
+                )
+                self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+                self.assertEqual(created.data['category_label'], '시설/장비')
+                self.assertEqual(created.data['author_name'], '지민')
+                nid = created.data['id']
+                detail_url = reverse('notice-detail', kwargs={'pk': nid})
+
+                # Non-admin cannot PATCH/DELETE
+                self.client.force_authenticate(user=member)
+                self.assertEqual(
+                    self.client.patch(detail_url, {'title': '해킹'}, format='json').status_code,
+                    status.HTTP_403_FORBIDDEN,
+                )
+                self.assertEqual(self.client.delete(detail_url).status_code, status.HTTP_403_FORBIDDEN)
+
+                # ADMIN updates image (old media deleted) & unpins
+                self.client.force_authenticate(user=self.admin)
+                updated = self.client.patch(
+                    detail_url,
+                    {
+                        'title': '시설 점검 안내 (수정)',
+                        'is_pinned': False,
+                        'photo_assets': ['http://testserver/media/uploads/2026/12/notice2.webp'],
+                    },
+                    format='json',
+                )
+                self.assertEqual(updated.status_code, status.HTTP_200_OK)
+                self.assertFalse(updated.data['is_pinned'])
+                self.assertFalse(p1.exists())
+                self.assertTrue(p2.exists())
+
+                # ADMIN deletes notice (remaining media deleted)
+                self.assertEqual(self.client.delete(detail_url).status_code, status.HTTP_204_NO_CONTENT)
+                self.assertFalse(p2.exists())
+                self.assertFalse(Notice.objects.filter(pk=nid).exists())
+
+                info_lines = info_path.read_text(encoding='utf-8').splitlines()
+                self.assertTrue(any('"NoticeListCreateView.perform_create"' in l for l in info_lines))
+                self.assertTrue(any('"NoticeDetailView.update"' in l for l in info_lines))
+                self.assertTrue(any('"NoticeDetailView.destroy"' in l for l in info_lines))
+                for line in info_lines:
+                    self.assertRegex(line, LOG_LINE_REGEX)
+
+    def test_notice_filtering_search_and_sorting(self):
+        n_old = Notice.objects.create(
+            title='오래된 이용 수칙',
+            content='쓰레기는 분리수거 해주세요.',
+            category=Notice.Category.RULES,
+            is_pinned=False,
+            author=self.admin,
+        )
+        n_new = Notice.objects.create(
+            title='최신 예약 안내',
+            content='다음 달 일정이 열렸습니다.',
+            category=Notice.Category.RESERVATION,
+            is_pinned=False,
+            author=self.user,
+        )
+        n_pinned = Notice.objects.create(
+            title='중요 고정 공지',
+            content='필독 사항입니다.',
+            category=Notice.Category.GENERAL,
+            is_pinned=True,
+            author=self.admin,
+        )
+
+        list_url = reverse('notice-list-create')
+        self.client.credentials()
+
+        # Default latest keeps pinned first
+        res_latest = self.client.get(list_url)
+        self.assertEqual([r['id'] for r in res_latest.data], [n_pinned.id, n_new.id, n_old.id])
+
+        # Oldest still keeps pinned first
+        res_oldest = self.client.get(f'{list_url}?sort=oldest')
+        self.assertEqual([r['id'] for r in res_oldest.data], [n_pinned.id, n_old.id, n_new.id])
+
+        # Category filter
+        res_rules = self.client.get(f'{list_url}?category=RULES')
+        self.assertEqual([r['id'] for r in res_rules.data], [n_old.id])
+
+        # Pinned filter
+        res_pinned = self.client.get(f'{list_url}?pinned=true')
+        self.assertEqual([r['id'] for r in res_pinned.data], [n_pinned.id])
+
+        # Search by content & author nickname
+        res_q_content = self.client.get(f'{list_url}?q=분리수거')
+        self.assertEqual([r['id'] for r in res_q_content.data], [n_old.id])
+        res_q_author = self.client.get(f'{list_url}?q=하늘')
+        self.assertEqual([r['id'] for r in res_q_author.data], [n_new.id])
+
+        # Unknown category returns empty list
+        res_unknown = self.client.get(f'{list_url}?category=NOPE')
+        self.assertEqual(res_unknown.data, [])
