@@ -4,6 +4,7 @@ from django.contrib import admin
 from django.db import connection
 from django.http import JsonResponse
 from django.urls import include, path
+from django.utils import timezone
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
@@ -15,7 +16,13 @@ def health_check(_request):
     """Lightweight health check that verifies DB connectivity."""
     with connection.cursor() as cursor:
         cursor.execute('SELECT 1')
-    return JsonResponse({'status': 'ok', 'db': 'ok'})
+    return JsonResponse(
+        {
+            'status': 'ok',
+            'db': 'ok',
+            'server_time': timezone.localtime().isoformat(),
+        }
+    )
 
 
 urlpatterns = [

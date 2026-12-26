@@ -558,3 +558,50 @@ class ReservationsAPITestCase(APITestCase):
                 self.assertIn('"InviteCancelView.post"', warn_text)
                 self.assertNotIn('99999', warn_text)
                 self.assertNotIn('7777', warn_text)
+
+    def test_create_past_reservation_blocked_but_patch_existing_allowed(self):
+        self.client.force_authenticate(user=self.member)
+        now_kst = timezone.localtime(timezone.now(), KST)
+        past_start = now_kst - timedelta(hours=2)
+        past_end = now_kst - timedelta(hours=1)
+        res = self.client.post(
+            reverse('reservation-list-create'),
+            {
+                'title': '과거 예약 시도',
+                'start_at': past_start.isoformat(),
+                'end_at': past_end.isoformat(),
+            },
+            format='json',
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('과거 날짜 및 시간에는 예약을 생성할 수 없습니다.', str(res.data))
+
+        past_existing = Reservation.objects.create(
+            id='past-edit-ok',
+            title='기존 과거 예약',
+            start_at=past_start,
+            end_at=past_end,
+            host=self.member,
+            status=Reservation.Status.CONFIRMED,
+        )
+        patch_res = self.client.patch(
+            reverse('reservation-detail', kwargs={'pk': past_existing.id}),
+            {'title': '기존 과거 예약 수정됨'},
+            format='json',
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data['title'], '기존 과거 예약 수정됨')
+
+    def test_list_orders_newest_first(self):
+        later = Reservation.objects.create(
+            id='later-res-1205',
+            title='더 최신 모임',
+            start_at=datetime(2027, 12, 5, 14, 0, tzinfo=KST),
+            end_at=datetime(2027, 12, 5, 16, 0, tzinfo=KST),
+            host=self.member,
+            status=Reservation.Status.CONFIRMED,
+        )
+        res = self.client.get(reverse('reservation-list-create'))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        ids = [row['id'] for row in res.data]
+        self.assertEqual(ids[:2], [later.id, self.reservation.id])

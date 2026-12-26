@@ -90,7 +90,7 @@ jobs:
             --max-instances=1
           env_vars: |
             DEBUG=False
-            ALLOWED_HOSTS=.run.app,localhost,127.0.0.1
+            ALLOWED_HOSTS=.run.app
             CORS_ALLOW_CLOUD_RUN=true
             CORS_ALLOW_CLOUDFLARE_PAGES=true
             DB_SSLMODE=require

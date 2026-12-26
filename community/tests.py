@@ -74,7 +74,7 @@ class CommunityAPITestCase(APITestCase):
             reverse('temp-use-list-create'),
             {
                 'title': '스피커',
-                'use_date': '2026-11-20',
+                'use_date': '2027-11-19',
                 'start_time': '14:00',
                 'end_time': '16:00',
             },
@@ -82,7 +82,7 @@ class CommunityAPITestCase(APITestCase):
         )
         self.assertEqual(t_res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(t_res.data['created_by_id'], self.other.id)
-        self.assertEqual(t_res.data['date_label'], '11월 20일 (금) · 14:00 ~ 16:00 (2시간)')
+        self.assertEqual(t_res.data['date_label'], '11월 19일 (금) · 14:00 ~ 16:00 (2시간)')
         temp_id = t_res.data['id']
 
         c_res = self.client.post(reverse('temp-use-complete', kwargs={'pk': temp_id}))
@@ -153,7 +153,7 @@ class CommunityAPITestCase(APITestCase):
 
         missing_times = self.client.post(
             reverse('temp-use-list-create'),
-            {'title': '모니터', 'use_date': '2026-11-20'},
+            {'title': '모니터', 'use_date': '2027-11-19'},
             format='json',
         )
         self.assertEqual(missing_times.status_code, status.HTTP_400_BAD_REQUEST)
@@ -162,7 +162,7 @@ class CommunityAPITestCase(APITestCase):
             reverse('temp-use-list-create'),
             {
                 'title': '모니터',
-                'use_date': '2026-11-20',
+                'use_date': '2027-11-19',
                 'start_time': '16:00',
                 'end_time': '14:00',
             },
@@ -394,7 +394,7 @@ class CommunityAPITestCase(APITestCase):
             reverse('temp-use-list-create'),
             {
                 'detail_purpose': '빔프로젝터 장비 테스트',
-                'use_date': '2026-11-20',
+                'use_date': '2027-11-19',
                 'start_time': '14:00',
                 'end_time': '16:00',
             },
@@ -433,7 +433,7 @@ class CommunityAPITestCase(APITestCase):
         )
         self.assertEqual(updated.status_code, status.HTTP_200_OK)
         self.assertEqual(updated.data['title'], long_purpose[:22] + '...')
-        self.assertEqual(updated.data['date_label'], '11월 20일 (금) · 15:00 ~ 17:30 (2시간 30분)')
+        self.assertEqual(updated.data['date_label'], '11월 19일 (금) · 15:00 ~ 17:30 (2시간 30분)')
 
         # Legacy row (created_by=None) allows matching user_name and ADMIN delete
         legacy = TempUseItem.objects.create(
@@ -732,3 +732,60 @@ class CommunityAPITestCase(APITestCase):
                 del_res = self.client.delete(reverse('goods-detail', kwargs={'pk': gid}))
                 self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
                 self.assertFalse(p2.exists())
+
+    def test_temp_use_blocks_past_date_and_time_on_create(self):
+        self.client.force_authenticate(user=self.user)
+        now_kst = timezone.localtime(timezone.now(), KST)
+        yesterday = (now_kst.date() - timedelta(days=1)).isoformat()
+        past_res = self.client.post(
+            reverse('temp-use-list-create'),
+            {
+                'detail_purpose': '과거 날짜 등록 시도',
+                'use_date': yesterday,
+                'start_time': '10:00',
+                'end_time': '12:00',
+            },
+            format='json',
+        )
+        self.assertEqual(past_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('과거 날짜에는 임시 사용을 등록할 수 없습니다.', str(past_res.data))
+
+        if now_kst.hour >= 1:
+            past_start = (now_kst - timedelta(minutes=30)).strftime('%H:%M')
+            past_end = (now_kst + timedelta(minutes=30)).strftime('%H:%M')
+            if past_end > past_start:
+                past_time_res = self.client.post(
+                    reverse('temp-use-list-create'),
+                    {
+                        'detail_purpose': '오늘 과거 시각 시도',
+                        'use_date': now_kst.date().isoformat(),
+                        'start_time': past_start,
+                        'end_time': past_end,
+                    },
+                    format='json',
+                )
+                self.assertEqual(past_time_res.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn('과거 시각에는 임시 사용을 등록할 수 없습니다.', str(past_time_res.data))
+
+    def test_configure_r2_cors_command_calls_put_bucket_cors(self):
+        from io import StringIO
+        from unittest.mock import MagicMock, patch
+        from django.core.management import call_command
+
+        r2_settings = dict(
+            R2_ACCOUNT_ID='acct123',
+            R2_ACCESS_KEY_ID='key123',
+            R2_SECRET_ACCESS_KEY='sec123',
+            R2_BUCKET_NAME='newchisan-media',
+            R2_PUBLIC_BASE_URL='https://pub-demo.r2.dev',
+        )
+        fake_client = MagicMock()
+        with override_settings(**r2_settings):
+            with patch('community.storage.get_r2_client', return_value=fake_client):
+                out = StringIO()
+                call_command('configure_r2_cors', stdout=out)
+                fake_client.put_bucket_cors.assert_called_once()
+                call_kwargs = fake_client.put_bucket_cors.call_args.kwargs
+                self.assertEqual(call_kwargs['Bucket'], 'newchisan-media')
+                self.assertIn('GET', call_kwargs['CORSConfiguration']['CORSRules'][0]['AllowedMethods'])
+                self.assertIn('Configured CORS on R2 bucket=newchisan-media', out.getvalue())

@@ -171,7 +171,7 @@ class Command(BaseCommand):
         )
 
         # 1 GoodsItem
-        GoodsItem.objects.get_or_create(
+        goods_item, _ = GoodsItem.objects.get_or_create(
             name='캡슐 커피 리필 (디카페인)',
             defaults={
                 'requester_name': '하늘',
@@ -179,6 +179,7 @@ class Command(BaseCommand):
                 'giver': '하늘',
                 'given_date': '2026.11.14',
                 'receiver': '지호',
+                'receiver_user': users['jiho@example.com'],
                 'received_date': '미수령',
                 'description': '모임에서 함께 마실 디카페인 캡슐 커피입니다.',
                 'photo_assets': ['assets/images/event_coffee.png'],
@@ -186,6 +187,11 @@ class Command(BaseCommand):
                 'is_verified': False,
             },
         )
+        if goods_item.receiver_user_id is None:
+            goods_item.receiver_user = users['jiho@example.com']
+            goods_item.save(update_fields=['receiver_user'])
+        if not goods_item.receivers.exists():
+            goods_item.receivers.add(users['jiho@example.com'])
 
         # 3 TempUseItems
         temp_uses = [

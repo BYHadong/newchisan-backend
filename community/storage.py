@@ -37,6 +37,37 @@ def build_r2_public_url(object_key: str) -> str:
     return f'{base}/{key}'
 
 
+DEFAULT_R2_CORS_RULES = [
+    {
+        'AllowedOrigins': ['*'],
+        'AllowedMethods': ['GET', 'HEAD'],
+        'AllowedHeaders': ['*'],
+        'ExposeHeaders': ['ETag', 'Content-Length', 'Content-Type'],
+        'MaxAgeSeconds': 86400,
+    }
+]
+
+
+def configure_r2_bucket_cors(cors_rules: list[dict] | None = None) -> dict:
+    """Apply CORS policy to the configured Cloudflare R2 bucket."""
+    if not is_r2_configured():
+        raise RuntimeError('Cloudflare R2 settings are not configured.')
+    bucket = settings.R2_BUCKET_NAME.strip()
+    rules = cors_rules if cors_rules is not None else DEFAULT_R2_CORS_RULES
+    client = get_r2_client()
+    client.put_bucket_cors(
+        Bucket=bucket,
+        CORSConfiguration={'CORSRules': rules},
+    )
+    logger.info(
+        'Configured R2 bucket CORS bucket=%s rules=%s',
+        bucket,
+        len(rules),
+        extra={'function_name': 'community.storage.configure_r2_bucket_cors'},
+    )
+    return {'bucket': bucket, 'rules': len(rules)}
+
+
 def upload_webp_bytes(object_key: str, webp_bytes: bytes, request=None) -> str:
     """Upload WebP bytes to R2 (preferred), GCS (legacy fallback), or local MEDIA_ROOT."""
     clean_key = object_key.lstrip('/')

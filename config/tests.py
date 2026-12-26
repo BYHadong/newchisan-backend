@@ -297,6 +297,13 @@ class RequestLoggingMiddlewareTests(TestCase):
             with override_settings(LOG_DIR=tmp_dir):
                 res = self.client.get('/api/health/')
                 self.assertEqual(res.status_code, 200)
+                payload = res.json()
+                self.assertEqual(payload.get('status'), 'ok')
+                self.assertEqual(payload.get('db'), 'ok')
+                self.assertIn('server_time', payload)
+                parsed_time = datetime.fromisoformat(payload['server_time'])
+                self.assertIsNotNone(parsed_time.tzinfo)
+                self.assertEqual(parsed_time.utcoffset(), timedelta(hours=9))
 
                 info_files = list(Path(tmp_dir).glob('*_info.log'))
                 self.assertEqual(len(info_files), 1)

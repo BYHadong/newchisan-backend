@@ -81,7 +81,7 @@ class ReservationListCreateView(generics.ListCreateAPIView):
             Reservation.objects.filter(status=Reservation.Status.CONFIRMED)
             .select_related('host')
             .prefetch_related('participants__user', 'participants__invited_by', 'invite_links')
-            .order_by('start_at')
+            .order_by('-start_at')
         )
         year = self.request.query_params.get('year')
         month = self.request.query_params.get('month')

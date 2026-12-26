@@ -243,6 +243,17 @@ class TempUseItemSerializer(serializers.ModelSerializer):
         start_time = attrs.get('start_time', getattr(self.instance, 'start_time', None))
         end_time = attrs.get('end_time', getattr(self.instance, 'end_time', None))
 
+        if self.instance is None:
+            now_kst = timezone.localtime(timezone.now(), KST)
+            now_floor = now_kst.replace(second=0, microsecond=0)
+            use_date = attrs.get('use_date') or now_kst.date()
+            if use_date < now_kst.date():
+                raise serializers.ValidationError('과거 날짜에는 임시 사용을 등록할 수 없습니다.')
+            if use_date == now_kst.date() and start_time is not None:
+                start_dt = datetime.combine(use_date, start_time, tzinfo=KST)
+                if start_dt < now_floor:
+                    raise serializers.ValidationError('과거 시각에는 임시 사용을 등록할 수 없습니다.')
+
         if self.instance is None and (start_time is None or end_time is None):
             raise serializers.ValidationError(
                 {'detail': '시작 시각과 종료 시각을 모두 입력해주세요.'}

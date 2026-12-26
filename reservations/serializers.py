@@ -167,6 +167,12 @@ class ReservationWriteSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         start_at = attrs.get('start_at', getattr(self.instance, 'start_at', None))
         end_at = attrs.get('end_at', getattr(self.instance, 'end_at', None))
+        if self.instance is None and start_at is not None:
+            now_floor = timezone.localtime(timezone.now()).replace(second=0, microsecond=0)
+            if timezone.localtime(start_at) < now_floor:
+                raise serializers.ValidationError(
+                    '과거 날짜 및 시간에는 예약을 생성할 수 없습니다.'
+                )
         if start_at and end_at and end_at <= start_at:
             raise serializers.ValidationError('종료 시간은 시작 시간보다 늦어야 합니다.')
         return attrs
