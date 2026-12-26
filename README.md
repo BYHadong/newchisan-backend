@@ -2,26 +2,37 @@
 
 뉴치산 통합관리 프로그램의 REST API 백엔드입니다. Django 6.1.4, Django REST Framework, SimpleJWT, PostgreSQL 16, Pillow(WebP 변환)/GCS 업로드, `drf-spectacular`(OpenAPI/Swagger), `StructuredFileLogger`로 구성되어 있습니다.
 
-- **라이브 API URL (Google Cloud Run)**: https://newchisan-backend-62brlvqeqq-du.a.run.app
-- **Health Check**: https://newchisan-backend-62brlvqeqq-du.a.run.app/api/health/
-- **Swagger UI**: https://newchisan-backend-62brlvqeqq-du.a.run.app/api/docs/
-- **ReDoc**: https://newchisan-backend-62brlvqeqq-du.a.run.app/api/redoc/
+- **라이브 API URL (Google Cloud Run Tokyo · `asia-northeast1`)**: https://newchisan-backend-62brlvqeqq-an.a.run.app
+- **Health Check**: https://newchisan-backend-62brlvqeqq-an.a.run.app/api/health/
+- **Swagger UI**: https://newchisan-backend-62brlvqeqq-an.a.run.app/api/docs/
+- **ReDoc**: https://newchisan-backend-62brlvqeqq-an.a.run.app/api/redoc/
+- **Media CDN (Cloudflare R2)**: https://pub-583d94bc3c2748d09d47c25eb0c285f2.r2.dev
+
+> 기존 서울 리전(`asia-northeast3`, `*-du.a.run.app`) Cloud Run 서비스·Artifact Registry·GCS 버킷은 모두 폐기(삭제)되었습니다.
 
 ## 기술 스택 및 앱 구조
 
 - **Runtime / Framework**: Python `3.13`, `django==6.1.4`, `djangorestframework==3.18.3`
-- **Auth**: `djangorestframework-simplejwt==5.5.1` (Access 60분 / Refresh 7일 JWT)
-- **Database**: PostgreSQL 16 (`postgres:16-alpine`, `psycopg==3.3.9`)
-- **Image / Storage**: `pillow==13.0.0` (WebP 변환·검증), `google-cloud-storage==3.18.2` (미설정 시 로컬 `MEDIA_ROOT`)
+- **Auth & Throttling**: `djangorestframework-simplejwt==5.5.1` (Access 60분 / Refresh 7일 JWT), DRF Throttling (`anon`/`user`/`auth`/`invite`/`upload`)
+- **Database**: Supabase Free Tier PostgreSQL 16 (로컬: `postgres:16-alpine`, `psycopg==3.3.9`)
+- **Image / Storage**: `pillow==13.0.0` (WebP 변환·검증), `boto3==1.45.8` (Cloudflare R2 S3 호환, `community/storage.py`에서 R2 → GCS → 로컬 `MEDIA_ROOT` 폴백)
 - **API Docs**: `drf-spectacular==0.30.0` (`/api/schema/`, `/api/docs/`, `/api/redoc/`)
-- **WSGI / Static**: `gunicorn==27.0.1`, `whitenoise==6.12.0`
+- **WSGI / Static**: `gunicorn==27.0.1` (`--workers 2 --threads 4`), `whitenoise==6.12.0`
 
 ```text
 backend/
 ├── accounts/          # 커스텀 User 모델 (ADMIN|MEMBERSHIP|GENERAL), JWT 인증, 멘션 검색, 관리자 등급 API
 ├── reservations/      # 예약 CRUD, select_for_update() 중복 차단, 모집 마감 토글, 게스트 초대/PIN 신청·취소
-├── community/         # 물품 장부(GoodsItem), 임시 사용(TempUseItem), 이미지 업로드(WebP/GCS)
+├── community/         # 물품 장부(GoodsItem), 임시 사용(TempUseItem), 이미지 업로드/스토리지(storage.py)
+│   └── management/commands/cleanup_media.py  # R2 고아 미디어 정리 커맨드
 ├── config/            # settings, urls, logging(StructuredFileLogger), exceptions, middleware
+├── infra/
+│   ├── ar_cleanup_policy.json   # Artifact Registry 이미지 keepCount: 2 정리 정책
+│   └── billing_kill_switch/     # 월 ₩3,000 초과 시 Cloud Run allUsers invoker 회수 Gen2 함수
+├── .github/workflows/
+│   ├── deploy.yml         # 테스트 + Tokyo Cloud Run 자동 배포
+│   ├── keepalive.yml      # Supabase Free Tier 절전 방지
+│   └── cleanup-media.yml  # R2 고아 미디어 주기 정리
 ├── docker-compose.yml # PostgreSQL 16 컨테이너 설정
 ├── Dockerfile         # python:3.13-slim + collectstatic + migrate + gunicorn
 ├── .env.example       # 환경 변수 템플릿
@@ -44,7 +55,15 @@ DB_HOST=localhost
 DB_PORT=5432
 
 CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:8080
-GCS_BUCKET_NAME=
+CORS_ALLOW_CLOUDFLARE_PAGES=true
+
+# Cloudflare R2 (Layer 5 · 미설정 시 GCS -> 로컬 MEDIA_ROOT 폴백)
+R2_ACCOUNT_ID=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET_NAME=newchisan-media
+R2_PUBLIC_BASE_URL=https://pub-583d94bc3c2748d09d47c25eb0c285f2.r2.dev
+
 LOG_DIR=logs
 LOG_RETENTION_DAYS=30
 ```
@@ -100,7 +119,7 @@ docker compose up -d
 | **Community** | `GET / POST /api/temp-uses/` | 임시 사용 목록 / 등록 | `IsAuthenticated` |
 | **Community** | `GET / PATCH / DELETE /api/temp-uses/{id}/` | 임시 사용 상세 / 수정(완료 건 일정 변경 시 상태 리셋) / 삭제 | `IsAuthenticated` |
 | **Community** | `POST /api/temp-uses/{id}/complete/` | 임시 사용 완료 처리 | `IsAuthenticated` |
-| **Uploads** | `POST /api/uploads/image/` | 이미지 업로드 검증(최대 20MB) 및 WebP 변환/저장(GCS 또는 로컬) | `IsAuthenticated` |
+| **Uploads** | `POST /api/uploads/image/` | 이미지 업로드 검증(최대 20MB) 및 WebP 변환/저장(R2 → GCS → 로컬) | `IsAuthenticated` |
 
 ---
 
@@ -118,7 +137,23 @@ docker compose up -d
 - **예약 시간 중복 차단**: 트랜잭션 내 `select_for_update()` 행 잠금을 사용하여 동시성 환경에서도 겹치는 시간대 예약을 차단(`400 Bad Request`)합니다.
 - **TempUse 자동 상태 전환**: KST 분 단위로 예정/사용 중/사용 완료 상태를 계산하며, 완료 처리된 항목의 일정을 미래로 재조정하면 상태를 자동으로 리셋합니다.
 
-## 테스트 및 검증 (`40/40 통과`)
+## 5계층 방어 설정 (Throttling · R2 · Kill-Switch)
+
+- **DRF Throttling (`config/settings.py`)**:
+  - `AnonRateThrottle`: `20/minute`
+  - `UserRateThrottle`: `120/minute`
+  - `ScopedRateThrottle`: `auth: 10/minute` (`LoginView`/`SignupView`), `invite: 15/minute` (`InviteJoinView`/`InviteCancelView`), `upload: 15/minute` (`ImageUploadView`)
+  - 초과 시 `429 Too Many Requests` 반환 (Gunicorn `--workers 2 --threads 4` + 기본 `LocMemCache` 환경에서는 워커별 독립 버킷으로 적용됨)
+- **Cloudflare R2 미디어 스토리지 (`community/storage.py`)**:
+  - 우선순위: `R2` → `GCS` → 로컬 `MEDIA_ROOT`
+  - `community/views.py`, `reservations/views.py` 삭제 시 `delete_media_by_url` 훅으로 R2 파일 자동 삭제
+  - 고아 파일 일괄 정리: `python manage.py cleanup_media` (`.github/workflows/cleanup-media.yml`)
+- **Cloud Run Tokyo 상한 및 Billing Kill-Switch (`infra/`)**:
+  - Cloud Run (`asia-northeast1`): `--cpu=1 --memory=512Mi --concurrency=80 --min-instances=0 --max-instances=1`
+  - Artifact Registry 정리 정책: `infra/ar_cleanup_policy.json` (`keepCount: 2`)
+  - 과금 킬스위치: `infra/billing_kill_switch/` (Gen2 Cloud Function, 월 예산 `₩3,000` 50%/80%/100% 알림, Pub/Sub `billing-alerts` 연동 시 `newchisan-backend`의 `allUsers` invoker 회수)
+
+## 테스트 및 검증 (`43/43 통과`)
 
 ```powershell
 .\.venv\Scripts\python.exe manage.py check
@@ -126,11 +161,15 @@ docker compose up -d
 .\.venv\Scripts\python.exe manage.py test --noinput --verbosity=2
 ```
 
-- `accounts`, `reservations`, `community`, `config`(구조화 로거·마스킹·지연 생성·DRF 예외 핸들러) **40/40 테스트 통과**
+- `accounts`, `reservations`, `community`, `config`(구조화 로거·마스킹·지연 생성·DRF 예외 핸들러·DRF Throttling) **43/43 테스트 통과**
 
-## CI/CD 배포 (GitHub Actions → Google Cloud Run)
+## CI/CD 배포 및 운영 (GitHub Actions → Google Cloud Run Tokyo)
 
 `main` 브랜치에 푸시하면 `.github/workflows/deploy.yml`이 다음 단계를 자동 수행합니다.
 1. `postgres:16-alpine` 서비스 컨테이너에서 `manage.py check` 및 `manage.py test` 실행
-2. Artifact Registry Docker 이미지 빌드/푸시 → Cloud Run (`newchisan-backend`, `asia-northeast3`) 배포
+2. Artifact Registry(`asia-northeast1`, `keepCount: 2`) Docker 이미지 빌드/푸시 → Cloud Run (`newchisan-backend`, `asia-northeast1`, `max-instances=1`) 배포
 3. `/api/health/` HTTP 스모크 체크
+
+추가 운영 워크플로우:
+- `.github/workflows/keepalive.yml`: Supabase Free Tier 절전 방지 주기적 헬스 체크
+- `.github/workflows/cleanup-media.yml`: `cleanup_media` 커맨드로 R2 고아 미디어 정리
