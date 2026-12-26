@@ -66,11 +66,11 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       - name: Configure Artifact Registry Docker
-        run: gcloud auth configure-docker asia-northeast3-docker.pkg.dev --quiet
+        run: gcloud auth configure-docker asia-northeast1-docker.pkg.dev --quiet
 
       - name: Build and push image
         run: |
-          IMAGE="asia-northeast3-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/newchisan/backend:${{ github.sha }}"
+          IMAGE="asia-northeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/newchisan/backend:${{ github.sha }}"
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
 
@@ -78,18 +78,21 @@ jobs:
         uses: google-github-actions/deploy-cloudrun@v2
         with:
           service: newchisan-backend
-          region: asia-northeast3
-          image: asia-northeast3-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/newchisan/backend:${{ github.sha }}
+          region: asia-northeast1
+          image: asia-northeast1-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/newchisan/backend:${{ github.sha }}
           flags: >-
             --allow-unauthenticated
             --port=8080
+            --cpu=1
             --memory=512Mi
+            --concurrency=80
             --min-instances=0
-            --max-instances=3
+            --max-instances=1
           env_vars: |
             DEBUG=False
             ALLOWED_HOSTS=.run.app,localhost,127.0.0.1
             CORS_ALLOW_CLOUD_RUN=true
+            CORS_ALLOW_CLOUDFLARE_PAGES=true
             DB_SSLMODE=require
             SECRET_KEY=${{ secrets.DJANGO_SECRET_KEY }}
             DB_HOST=${{ secrets.DB_HOST }}
@@ -98,6 +101,11 @@ jobs:
             DB_USER=${{ secrets.DB_USER }}
             DB_PASSWORD=${{ secrets.DB_PASSWORD }}
             GCS_BUCKET_NAME=${{ secrets.GCS_BUCKET_NAME }}
+            R2_ACCOUNT_ID=${{ secrets.R2_ACCOUNT_ID }}
+            R2_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
+            R2_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
+            R2_BUCKET_NAME=${{ secrets.R2_BUCKET_NAME }}
+            R2_PUBLIC_BASE_URL=${{ secrets.R2_PUBLIC_BASE_URL }}
 
       - name: Smoke check health endpoint
         run: curl -fsS "${{ steps.deploy.outputs.url }}/api/health/"

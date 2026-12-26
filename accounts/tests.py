@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -7,6 +8,7 @@ from .models import User
 
 class AccountsAPITestCase(APITestCase):
     def setUp(self):
+        cache.clear()
         self.admin = User.objects.create_user(
             email='admin@example.com',
             nickname='어드민',

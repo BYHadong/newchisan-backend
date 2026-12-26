@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from io import StringIO
 from zoneinfo import ZoneInfo
 
+from django.core.cache import cache
 from django.core.management import call_command
 from django.urls import reverse
 from django.utils import timezone
@@ -17,6 +18,7 @@ KST = ZoneInfo('Asia/Seoul')
 
 class ReservationsAPITestCase(APITestCase):
     def setUp(self):
+        cache.clear()
         self.admin = User.objects.create_user(
             email='admin@example.com',
             nickname='지민',

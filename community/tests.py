@@ -6,6 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from django.urls import reverse
@@ -23,6 +24,7 @@ KST = ZoneInfo('Asia/Seoul')
 
 class CommunityAPITestCase(APITestCase):
     def setUp(self):
+        cache.clear()
         self.user = User.objects.create_user(
             email='user@example.com',
             nickname='하늘',
@@ -623,3 +625,110 @@ class CommunityAPITestCase(APITestCase):
                 self.assertTrue(any('"ImageUploadView.post"' in l and 'reason=invalid_image' in l for l in warn_lines))
                 self.assertTrue(any('"ImageUploadView.post"' in l and 'elapsed_ms=' in l for l in info_lines))
                 self.assertTrue(any('"ImageUploadView.post"' in l and 'storage failure' in l for l in err_lines))
+
+    def test_r2_storage_helper_and_cleanup_media_command(self):
+        from io import StringIO
+        from unittest.mock import MagicMock, patch
+        from django.core.management import call_command
+        from .storage import (
+            delete_media_by_url,
+            extract_object_key_from_url,
+            list_storage_keys,
+            upload_webp_bytes,
+        )
+
+        r2_settings = dict(
+            R2_ACCOUNT_ID='acct123',
+            R2_ACCESS_KEY_ID='key123',
+            R2_SECRET_ACCESS_KEY='sec123',
+            R2_BUCKET_NAME='newchisan-media',
+            R2_PUBLIC_BASE_URL='https://pub-demo.r2.dev',
+            GCS_BUCKET_NAME='',
+        )
+        fake_client = MagicMock()
+        fake_client.list_objects_v2.return_value = {
+            'Contents': [
+                {'Key': 'uploads/2026/12/keep.webp'},
+                {'Key': 'uploads/2026/12/orphan.webp'},
+            ],
+            'IsTruncated': False,
+        }
+        with override_settings(**r2_settings):
+            with patch('community.storage.get_r2_client', return_value=fake_client):
+                url = upload_webp_bytes('uploads/2026/12/keep.webp', b'RIFFtest')
+                self.assertEqual(url, 'https://pub-demo.r2.dev/uploads/2026/12/keep.webp')
+                fake_client.put_object.assert_called_once()
+                self.assertEqual(
+                    extract_object_key_from_url(url),
+                    ('r2', 'uploads/2026/12/keep.webp'),
+                )
+                self.assertEqual(
+                    list_storage_keys('uploads/'),
+                    [
+                        ('r2', 'uploads/2026/12/keep.webp'),
+                        ('r2', 'uploads/2026/12/orphan.webp'),
+                    ],
+                )
+                GoodsItem.objects.create(
+                    name='유지 굿즈',
+                    giver='하늘',
+                    receiver='지호',
+                    created_by=self.user,
+                    photo_assets=[url],
+                )
+                out_dry = StringIO()
+                call_command('cleanup_media', '--dry-run', stdout=out_dry)
+                self.assertIn('orphans=1', out_dry.getvalue())
+                self.assertIn('deleted=0', out_dry.getvalue())
+                fake_client.delete_object.assert_not_called()
+
+                out_del = StringIO()
+                call_command('cleanup_media', '--delete-orphans', stdout=out_del)
+                self.assertIn('deleted=1', out_del.getvalue())
+                fake_client.delete_object.assert_called_once_with(
+                    Bucket='newchisan-media', Key='uploads/2026/12/orphan.webp'
+                )
+
+                # Failure isolation: delete errors never raise
+                fake_client.delete_object.side_effect = RuntimeError('r2 down')
+                self.assertFalse(delete_media_by_url(url))
+
+    def test_goods_delete_and_replace_clean_up_local_media(self):
+        with TemporaryDirectory() as tmp_media:
+            with override_settings(
+                MEDIA_ROOT=tmp_media,
+                MEDIA_URL='/media/',
+                R2_BUCKET_NAME='',
+                GCS_BUCKET_NAME='',
+            ):
+                p1 = Path(tmp_media) / 'uploads' / '2026' / '12' / 'old.webp'
+                p2 = Path(tmp_media) / 'uploads' / '2026' / '12' / 'new.webp'
+                p1.parent.mkdir(parents=True, exist_ok=True)
+                p1.write_bytes(b'old')
+                p2.write_bytes(b'new')
+
+                self.client.force_authenticate(user=self.user)
+                create_res = self.client.post(
+                    reverse('goods-list-create'),
+                    {
+                        'name': '사진 굿즈',
+                        'receiver_user_ids': [self.other.id],
+                        'photo_assets': ['http://testserver/media/uploads/2026/12/old.webp'],
+                    },
+                    format='json',
+                )
+                self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+                gid = create_res.data['id']
+
+                patch_res = self.client.patch(
+                    reverse('goods-detail', kwargs={'pk': gid}),
+                    {'photo_assets': ['http://testserver/media/uploads/2026/12/new.webp']},
+                    format='json',
+                )
+                self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+                self.assertFalse(p1.exists())
+                self.assertTrue(p2.exists())
+
+                del_res = self.client.delete(reverse('goods-detail', kwargs={'pk': gid}))
+                self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+                self.assertFalse(p2.exists())

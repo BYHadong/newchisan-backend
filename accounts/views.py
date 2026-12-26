@@ -25,6 +25,7 @@ class SignupView(APIView):
 
     permission_classes = (AllowAny,)
     serializer_class = SignupSerializer
+    throttle_scope = 'auth'
 
     def post(self, request):
         serializer = SignupSerializer(data=request.data)
@@ -57,6 +58,7 @@ class LoginView(APIView):
 
     permission_classes = (AllowAny,)
     serializer_class = LoginSerializer
+    throttle_scope = 'auth'
 
     def post(self, request):
         serializer = LoginSerializer(data=request.data)

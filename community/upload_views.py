@@ -13,6 +13,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .storage import upload_webp_bytes
+
 logger = logging.getLogger('community')
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -20,10 +22,11 @@ _FN_EXTRA = {'function_name': 'ImageUploadView.post'}
 
 
 class ImageUploadView(APIView):
-    """Upload, resize, and WebP-compress an image to GCS (or local media fallback)."""
+    """Upload, resize, and WebP-compress an image to Cloudflare R2 (or GCS/local fallback)."""
 
     permission_classes = (IsAuthenticated,)
     parser_classes = (MultiPartParser, FormParser)
+    throttle_scope = 'upload'
 
     def post(self, request):
         start_perf = time.perf_counter()
@@ -90,20 +93,7 @@ class ImageUploadView(APIView):
         object_key = f'uploads/{timezone.now():%Y/%m}/{uuid.uuid4().hex}.webp'
 
         try:
-            if settings.GCS_BUCKET_NAME:
-                from google.cloud import storage
-
-                client = storage.Client()
-                bucket = client.bucket(settings.GCS_BUCKET_NAME)
-                blob = bucket.blob(object_key)
-                blob.cache_control = 'public, max-age=31536000, immutable'
-                blob.upload_from_string(webp_bytes, content_type='image/webp')
-                url = f'https://storage.googleapis.com/{settings.GCS_BUCKET_NAME}/{object_key}'
-            else:
-                target_path = Path(settings.MEDIA_ROOT) / object_key
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                target_path.write_bytes(webp_bytes)
-                url = request.build_absolute_uri(f'{settings.MEDIA_URL}{object_key}')
+            url = upload_webp_bytes(object_key, webp_bytes, request=request)
         except Exception:
             elapsed_ms = (time.perf_counter() - start_perf) * 1000.0
             logger.error(

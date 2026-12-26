@@ -12,6 +12,7 @@ from accounts.models import User
 
 from .models import GoodsItem, TempUseItem
 from .serializers import GoodsItemSerializer, TempUseItemSerializer
+from .storage import delete_media_by_url
 
 logger = logging.getLogger('community')
 
@@ -77,11 +78,21 @@ class GoodsDetailView(generics.RetrieveUpdateDestroyAPIView):
         )
 
     def update(self, request, *args, **kwargs):
-        denied = self._check_author(self.get_object())
+        instance = self.get_object()
+        denied = self._check_author(instance)
         if denied is not None:
             return denied
+        old_urls = set(instance.photo_assets or [])
+        if instance.verification_photo_asset:
+            old_urls.add(instance.verification_photo_asset)
         kwargs['partial'] = True
         response = super().update(request, *args, **kwargs)
+        instance.refresh_from_db()
+        new_urls = set(instance.photo_assets or [])
+        if instance.verification_photo_asset:
+            new_urls.add(instance.verification_photo_asset)
+        for removed_url in old_urls - new_urls:
+            delete_media_by_url(removed_url)
         logger.info(
             'Goods item updated id=%s user_id=%s',
             kwargs.get('pk'),
@@ -95,8 +106,13 @@ class GoodsDetailView(generics.RetrieveUpdateDestroyAPIView):
         denied = self._check_author(item)
         if denied is not None:
             return denied
+        urls_to_delete = list(item.photo_assets or [])
+        if item.verification_photo_asset:
+            urls_to_delete.append(item.verification_photo_asset)
         item_id = item.id
         item.delete()
+        for url in urls_to_delete:
+            delete_media_by_url(url)
         logger.info(
             'Goods item deleted id=%s user_id=%s',
             item_id,
@@ -139,11 +155,18 @@ class GoodsVerifyView(APIView):
         item.verified_by = user
         item.received_date = timezone.localtime().strftime('%Y.%m.%d')
         verification_photo = request.data.get('verification_photo_asset')
+        old_verification_photo = item.verification_photo_asset
         update_fields = ['is_verified', 'verified_by', 'received_date']
         if verification_photo:
             item.verification_photo_asset = str(verification_photo)
             update_fields.append('verification_photo_asset')
         item.save(update_fields=update_fields)
+        if (
+            verification_photo
+            and old_verification_photo
+            and old_verification_photo != str(verification_photo)
+        ):
+            delete_media_by_url(old_verification_photo)
         logger.info(
             'Goods item verified id=%s verified_by=%s',
             item.id,

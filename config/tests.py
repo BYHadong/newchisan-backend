@@ -310,3 +310,29 @@ class RequestLoggingMiddlewareTests(TestCase):
                         for line in lines
                     )
                 )
+
+
+class DrfThrottlingTests(TestCase):
+    def test_auth_login_throttle_returns_429_and_logs_warning(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        with TemporaryDirectory() as tmp_dir:
+            with override_settings(LOG_DIR=tmp_dir):
+                statuses = [
+                    self.client.post(
+                        '/api/auth/login/',
+                        {'email': 'nobody@example.com', 'password': 'wrongpassword'},
+                        format='json',
+                    ).status_code
+                    for _ in range(11)
+                ]
+                self.assertEqual(statuses[-1], 429)
+                warn_files = list(Path(tmp_dir).glob('*_warning.log'))
+                self.assertEqual(len(warn_files), 1)
+                warn_lines = warn_files[0].read_text(encoding='utf-8').splitlines()
+                self.assertTrue(any('status=429' in line for line in warn_lines))
+                for line in warn_lines:
+                    self.assertRegex(line, LOG_LINE_REGEX)
+                    self.assertNotIn('wrongpassword', line)
+        cache.clear()

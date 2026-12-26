@@ -145,6 +145,12 @@ MEDIA_ROOT = BASE_DIR / 'media'
 
 GCS_BUCKET_NAME = os.getenv('GCS_BUCKET_NAME', '').strip()
 
+R2_ACCOUNT_ID = os.getenv('R2_ACCOUNT_ID', '').strip()
+R2_ACCESS_KEY_ID = os.getenv('R2_ACCESS_KEY_ID', '').strip()
+R2_SECRET_ACCESS_KEY = os.getenv('R2_SECRET_ACCESS_KEY', '').strip()
+R2_BUCKET_NAME = os.getenv('R2_BUCKET_NAME', '').strip()
+R2_PUBLIC_BASE_URL = os.getenv('R2_PUBLIC_BASE_URL', '').strip()
+
 DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 
@@ -158,6 +164,18 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
+    'DEFAULT_THROTTLE_CLASSES': (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
+    ),
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '20/minute',
+        'user': '120/minute',
+        'auth': '10/minute',
+        'invite': '15/minute',
+        'upload': '15/minute',
+    },
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'EXCEPTION_HANDLER': 'config.exceptions.custom_exception_handler',
 }
@@ -186,11 +204,17 @@ CORS_ALLOWED_ORIGINS = [
     for origin in os.getenv('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://localhost:8080').split(',')
     if origin.strip()
 ]
+CORS_ALLOWED_ORIGIN_REGEXES = []
 if os.getenv('CORS_ALLOW_CLOUD_RUN', 'False').lower() in ('true', '1', 'yes'):
-    CORS_ALLOWED_ORIGIN_REGEXES = [
+    CORS_ALLOWED_ORIGIN_REGEXES.extend([
+        r'^https://newchisan(-[a-z0-9-]+)?\.asia-northeast1\.run\.app$',
         r'^https://newchisan(-[a-z0-9-]+)?\.asia-northeast3\.run\.app$',
         r'^https://newchisan(-[a-z0-9-]+)?\.a\.run\.app$',
-    ]
+    ])
+if os.getenv('CORS_ALLOW_CLOUDFLARE_PAGES', 'False').lower() in ('true', '1', 'yes'):
+    CORS_ALLOWED_ORIGIN_REGEXES.append(
+        r'^https://([a-z0-9-]+\.)?newchisan\.pages\.dev$'
+    )
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 CORS_ALLOW_CREDENTIALS = True
 

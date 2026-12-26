@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsMembershipOrAdmin
+from community.storage import delete_media_by_url
 
 from .models import GuestInviteLink, Reservation, ReservationParticipant
 from .permissions import IsHostOrAdmin
@@ -141,6 +142,7 @@ class ReservationDetailView(generics.RetrieveUpdateDestroyAPIView):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop('partial', False)
         instance = self.get_object()
+        old_image = instance.image_asset
         serializer = ReservationWriteSerializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
 
@@ -158,6 +160,9 @@ class ReservationDetailView(generics.RetrieveUpdateDestroyAPIView):
                 )
             reservation = serializer.save()
 
+        if old_image and old_image != reservation.image_asset:
+            delete_media_by_url(old_image)
+
         logger.info(
             'Reservation updated id=%s user_id=%s status=%s is_recruitment_closed=%s',
             reservation.id,
@@ -170,8 +175,11 @@ class ReservationDetailView(generics.RetrieveUpdateDestroyAPIView):
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
+        old_image = instance.image_asset
         reservation_id = instance.id
         instance.delete()
+        if old_image:
+            delete_media_by_url(old_image)
         logger.info(
             'Reservation deleted id=%s user_id=%s',
             reservation_id,
@@ -452,6 +460,7 @@ class InviteJoinView(APIView):
     """Publicly join a reservation as a GUEST using an invite token + 4-digit PIN."""
 
     permission_classes = (AllowAny,)
+    throttle_scope = 'invite'
 
     def post(self, request, token):
         cleanup_past_event_invite_links()
@@ -564,6 +573,7 @@ class InviteCancelView(APIView):
     """Guest cancels own registration with nickname + PIN (allowed until event ends)."""
 
     permission_classes = (AllowAny,)
+    throttle_scope = 'invite'
 
     def post(self, request, token):
         cleanup_past_event_invite_links()
