@@ -14,4 +14,4 @@ RUN DEBUG=False SECRET_KEY=build-only-secret python manage.py collectstatic --no
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "python manage.py migrate --noinput && exec gunicorn config.wsgi:application --bind 0.0.0.0:${PORT:-8080} --workers 2 --threads 4 --timeout 60"]
+CMD ["sh", "-c", "if [ \"${RUN_MIGRATIONS_ON_STARTUP:-false}\" = \"true\" ]; then python manage.py migrate --noinput; fi && exec gunicorn config.wsgi:application --preload --bind 0.0.0.0:${PORT:-8080} --workers 2 --threads 4 --timeout 60"]

@@ -57,6 +57,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run database migrations
+        env:
+          DEBUG: 'False'
+          SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_SSLMODE: require
+        run: python manage.py migrate --noinput
+
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -88,6 +108,7 @@ jobs:
             --concurrency=80
             --min-instances=0
             --max-instances=1
+            --cpu-boost
           env_vars: |
             DEBUG=False
             ALLOWED_HOSTS=.run.app

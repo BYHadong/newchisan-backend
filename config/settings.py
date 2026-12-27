@@ -102,7 +102,8 @@ else:
             'PASSWORD': os.getenv('DB_PASSWORD', 'newchisan_dev_pw'),
             'HOST': os.getenv('DB_HOST', 'localhost'),
             'PORT': os.getenv('DB_PORT', '5432'),
-            'CONN_MAX_AGE': int(os.getenv('CONN_MAX_AGE', '60')),
+            'CONN_MAX_AGE': int(os.getenv('CONN_MAX_AGE', '300')),
+            'CONN_HEALTH_CHECKS': True,
         }
     }
 
