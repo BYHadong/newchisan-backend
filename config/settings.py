@@ -182,6 +182,7 @@ REST_FRAMEWORK = {
         'anon': '20/minute',
         'user': '120/minute',
         'auth': '10/minute',
+        'signup': '7/minute',
         'invite': '15/minute',
         'upload': '15/minute',
     },

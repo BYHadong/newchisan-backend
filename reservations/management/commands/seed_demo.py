@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.utils import timezone
 
-from accounts.models import User
+from accounts.models import SignupInviteCode, User
 from community.models import GoodsItem, Notice, TempUseItem
 from reservations.models import GuestInviteLink, Reservation, ReservationParticipant
 
@@ -243,5 +244,40 @@ class Command(BaseCommand):
                 title=nspec['title'],
                 defaults=nspec,
             )
+
+        # Idempotent demo signup invite codes (duration-based, no usage-count limit)
+        SignupInviteCode.objects.get_or_create(
+            code='NEWCHISAN',
+            defaults={
+                'target_role': SignupInviteCode.TargetRole.GENERAL,
+                'memo': '카톡방 공지용',
+                'expires_at': None,
+                'is_active': True,
+                'created_by': users['jimin@example.com'],
+            },
+        )
+        SignupInviteCode.objects.get_or_create(
+            code='GUEST7DAY',
+            defaults={
+                'target_role': SignupInviteCode.TargetRole.GENERAL,
+                'memo': '외부 지인 7일 초대용',
+                'expires_at': timezone.now() + timedelta(days=7),
+                'is_active': True,
+                'created_by': users['jimin@example.com'],
+            },
+        )
+        member_code, _ = SignupInviteCode.objects.get_or_create(
+            code='MEMBER30D',
+            defaults={
+                'target_role': SignupInviteCode.TargetRole.MEMBERSHIP,
+                'memo': '멤버십 전용 가입 코드',
+                'expires_at': timezone.now() + timedelta(days=30),
+                'is_active': True,
+                'created_by': users['jimin@example.com'],
+            },
+        )
+        if member_code.target_role != SignupInviteCode.TargetRole.MEMBERSHIP:
+            member_code.target_role = SignupInviteCode.TargetRole.MEMBERSHIP
+            member_code.save(update_fields=['target_role'])
 
         self.stdout.write(self.style.SUCCESS('Seeded demo data successfully.'))

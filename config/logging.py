@@ -32,7 +32,7 @@ _RAW_JWT_RE = re.compile(
 _SENSITIVE_KEY_PATTERN = (
     r'(?:password|passwd|pwd|client[_-]?secret|secret|api[_-]?key|access[_-]?token|'
     r'refresh[_-]?token|auth[_-]?token|invite[_-]?token|token|authorization|'
-    r'guest[_-]?pin[_-]?hash|guest[_-]?pin|pin)'
+    r'invite[_-]?code|signup[_-]?code|guest[_-]?pin[_-]?hash|guest[_-]?pin|pin)'
 )
 _QUOTED_KV_RE = re.compile(
     rf'(["\']?{_SENSITIVE_KEY_PATTERN}["\']?\s*[:=]\s*)(["\'])([^"\']*)\2',

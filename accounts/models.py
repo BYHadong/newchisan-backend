@@ -1,5 +1,49 @@
+from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.db import models
+from django.utils import timezone
+
+
+class SignupInviteCode(models.Model):
+    """Admin-issued signup invite code with duration-based expiry and no usage limit."""
+
+    class TargetRole(models.TextChoices):
+        GENERAL = 'GENERAL', '일반'
+        MEMBERSHIP = 'MEMBERSHIP', '멤버십'
+
+    code = models.CharField(max_length=20, unique=True)
+    target_role = models.CharField(
+        max_length=20,
+        choices=TargetRole.choices,
+        default=TargetRole.GENERAL,
+    )
+    memo = models.CharField(max_length=80, blank=True, default='')
+    expires_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    used_count = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='created_signup_codes',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    @property
+    def is_expired(self) -> bool:
+        return self.expires_at is not None and self.expires_at <= timezone.now()
+
+    @property
+    def is_usable(self) -> bool:
+        return bool(self.is_active and not self.is_expired)
+
+    def __str__(self):
+        status = 'usable' if self.is_usable else ('expired' if self.is_expired else 'inactive')
+        return f'{self.code} ({self.target_role}, {status}, used={self.used_count})'
 
 
 class UserManager(BaseUserManager):
@@ -38,6 +82,14 @@ class User(AbstractBaseUser, PermissionsMixin):
         choices=Role.choices,
         default=Role.GENERAL,
     )
+    signup_code = models.ForeignKey(
+        SignupInviteCode,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='registered_users',
+    )
+    signup_code_used = models.CharField(max_length=20, blank=True, default='')
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
